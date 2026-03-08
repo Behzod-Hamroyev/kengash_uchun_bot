@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from aiogram import Bot, Dispatcher
-from database import init_db, close_stale_sessions, close_db
+from database import init_db, close_stale_sessions, cleanup_expired_invites, close_db
 
 # Now import handlers since ENV is already loaded
 from handlers import common, dev, admin, jury
@@ -72,6 +72,8 @@ async def start_bot():
         await init_db()
         # Close any sessions left active from a previous crash/restart
         await close_stale_sessions()
+        # Remove invite tokens whose expiry has passed
+        await cleanup_expired_invites()
     
         # Register handlers
         # Common is first to handle /start and deep-linking

@@ -1,116 +1,155 @@
+import asyncio
 import logging
 import secrets
+import time
 from html import escape
+
 from aiogram import Router, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-import asyncio
+
+from constants import Role, CANCEL_HINT
 from database import (
-    get_db, get_user_role, remove_user, update_user_name,
-    get_admin_dashboard_status, create_invite, MAX_NAME_LENGTH,
+    get_db, remove_user, update_user_name, get_admin_dashboard_status,
+    create_invite, get_session_history, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
 )
-from utils import active_timers, finalize_session, get_detailed_results, get_menu_keyboard, RoleFilter
+from utils import (
+    register_timer, cancel_timer,
+    finalize_session, get_detailed_results,
+    get_menu_keyboard, build_admin_keyboard, RoleFilter,
+)
 
 logger = logging.getLogger(__name__)
 router = Router()
 
+
 class SessionStates(StatesGroup):
     waiting_for_candidate = State()
-    waiting_for_time = State()
+    waiting_for_time      = State()
+
 
 class EditNameState(StatesGroup):
-    waiting_for_surname = State()
-    waiting_for_name = State()
+    waiting_for_surname    = State()
+    waiting_for_name       = State()
     waiting_for_patronymic = State()
 
-async def send_admin_menu(message: types.Message, text: str, parse_mode="HTML"):
-    """Helper to fetch status and send the correct menu."""
-    status = await get_admin_dashboard_status()
-    kb = get_menu_keyboard(
-        "admin",
-        jury_count=status['jury_count'],
-        has_chairman=status['has_chairman'],
-        active_session=status['active_session']
-    )
+
+async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "HTML") -> None:
+    kb = await build_admin_keyboard()
     await message.answer(text, reply_markup=kb, parse_mode=parse_mode)
 
-# --- 1. EDIT NAME (3-step F.I.O.) ---
-@router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter("admin"))
-async def edit_name_start(message: types.Message, state: FSMContext):
+
+# ── 1. EDIT NAME ───────────────────────────────────────────────────────────────
+
+@router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.ADMIN))
+async def edit_name_start(message: types.Message, state: FSMContext) -> None:
     await message.answer(
         "<b>Ismni o'zgartirish</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "<b>Familiyangizni kiriting:</b>",
-        parse_mode="HTML"
+        "<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
+        parse_mode="HTML",
     )
     await state.set_state(EditNameState.waiting_for_surname)
 
+
 @router.message(EditNameState.waiting_for_surname)
-async def edit_name_surname(message: types.Message, state: FSMContext):
+async def edit_name_surname(message: types.Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer("Iltimos, familiyangizni matn shaklida kiriting:")
+        await message.answer(
+            "Iltimos, familiyangizni matn shaklida kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     surname = message.text.strip()
-    if len(surname) < 2 or len(surname) > MAX_NAME_LENGTH:
-        await message.answer(f"Familiya 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
+    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     await state.update_data(surname=surname)
-    await message.answer("<b>Ismingizni kiriting:</b>", parse_mode="HTML")
+    await message.answer("<b>Ismingizni kiriting:</b>" + CANCEL_HINT, parse_mode="HTML")
     await state.set_state(EditNameState.waiting_for_name)
 
+
 @router.message(EditNameState.waiting_for_name)
-async def edit_name_first(message: types.Message, state: FSMContext):
+async def edit_name_first(message: types.Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer("Iltimos, ismingizni matn shaklida kiriting:")
+        await message.answer(
+            "Iltimos, ismingizni matn shaklida kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     first_name = message.text.strip()
-    if len(first_name) < 2 or len(first_name) > MAX_NAME_LENGTH:
-        await message.answer(f"Ism 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
+    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     await state.update_data(first_name=first_name)
-    await message.answer("<b>Otangizning ismini kiriting:</b>", parse_mode="HTML")
+    await message.answer("<b>Otangizning ismini kiriting:</b>" + CANCEL_HINT, parse_mode="HTML")
     await state.set_state(EditNameState.waiting_for_patronymic)
 
+
 @router.message(EditNameState.waiting_for_patronymic)
-async def edit_name_patronymic(message: types.Message, state: FSMContext):
+async def edit_name_patronymic(message: types.Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer("Iltimos, otangizning ismini matn shaklida kiriting:")
+        await message.answer(
+            "Iltimos, otangizning ismini matn shaklida kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     patronymic = message.text.strip()
-    if len(patronymic) < 2 or len(patronymic) > MAX_NAME_LENGTH:
-        await message.answer(f"Otasining ismi 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
+    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
-    data = await state.get_data()
+    data      = await state.get_data()
     full_name = f"{data['surname']} {data['first_name']} {patronymic}"
     await update_user_name(message.from_user.id, full_name)
     await state.clear()
     safe_name = escape(full_name)
-    await send_admin_menu(message, f"<b>Ism muvaffaqiyatli o'zgartirildi</b>\n\nYangi ism: <b>{safe_name}</b>")
+    await send_admin_menu(
+        message,
+        f"<b>Ism muvaffaqiyatli o'zgartirildi ✅</b>\n\nYangi ism: <b>{safe_name}</b>",
+    )
 
-# --- 2. JURY INVITE ---
-@router.message(F.text == "📨 Hakam taklif havolasi", RoleFilter("admin"))
-async def jury_link(message: types.Message):
-    token = secrets.token_urlsafe(24)
-    await create_invite(token, "jury", message.from_user.id)
 
+# ── 2. JURY INVITE ─────────────────────────────────────────────────────────────
+
+@router.message(F.text == "📨 Hakam taklif havolasi", RoleFilter(Role.ADMIN))
+async def jury_link(message: types.Message) -> None:
+    token    = secrets.token_urlsafe(24)
+    await create_invite(token, Role.JURY, message.from_user.id)
     bot_info = await message.bot.get_me()
-    link = f"https://t.me/{bot_info.username}?start={token}"
+    link     = f"https://t.me/{bot_info.username}?start={token}"
     await send_admin_menu(
         message,
         f"<b>Hakam taklif havolasi</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Havola: {link}\n\n"
-        f"Bu havola bir martalik."
+        f"⏳ Muddati: <b>{INVITE_EXPIRY_HOURS} soat</b>\n"
+        f"🔒 Bu havola bir martalik.",
     )
 
-# --- 3. APPOINT CHAIRMAN ---
-@router.message(F.text == "👑 Rais tayinlash", RoleFilter("admin"))
-async def set_chair(message: types.Message):
+
+# ── 3. APPOINT CHAIRMAN ────────────────────────────────────────────────────────
+
+@router.message(F.text == "👑 Rais tayinlash", RoleFilter(Role.ADMIN))
+async def set_chair(message: types.Message) -> None:
     db = await get_db()
-    cursor = await db.execute("SELECT user_id, full_name FROM users WHERE role IN ('jury', 'chairman')")
+    cursor = await db.execute(
+        "SELECT user_id, full_name FROM users WHERE role IN ('jury', 'chairman')"
+    )
     users = await cursor.fetchall()
+    if not users:
+        await send_admin_menu(message, "Hakamlar ro'yxati bo'sh. Avval hakam qo'shing.")
+        return
 
     builder = InlineKeyboardBuilder()
     for uid, name in users:
@@ -122,26 +161,27 @@ async def set_chair(message: types.Message):
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Quyidagi ro'yxatdan raisni tanlang:",
         reply_markup=builder.as_markup(),
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
 
-@router.callback_query(F.data.startswith("makechair_"))
-async def process_chair(callback: types.CallbackQuery):
-    if await get_user_role(callback.from_user.id) != "admin":
-        await callback.answer("Ruxsat yo'q!", show_alert=True)
-        return
+
+@router.callback_query(F.data.startswith("makechair_"), RoleFilter(Role.ADMIN))
+async def process_chair(callback: types.CallbackQuery) -> None:
     uid = int(callback.data.split("_")[1])
-    db = await get_db()
-    # Verify user still exists before appointing
-    cursor = await db.execute("SELECT full_name FROM users WHERE user_id = ? AND role IN ('jury', 'chairman')", (uid,))
+    db  = await get_db()
+    cursor = await db.execute(
+        "SELECT full_name FROM users WHERE user_id = ? AND role IN ('jury', 'chairman')",
+        (uid,),
+    )
     row = await cursor.fetchone()
     if not row:
         await callback.answer("Bu foydalanuvchi topilmadi!", show_alert=True)
         try:
             await callback.message.delete()
         except Exception as e:
-            logger.debug(f"Xabarni o'chirib bo'lmadi: {e}")
+            logger.debug("Could not delete message: %s", e)
         return
+
     chair_name = row[0]
     await db.execute("UPDATE users SET role = 'jury' WHERE role = 'chairman'")
     await db.execute("UPDATE users SET role = 'chairman' WHERE user_id = ?", (uid,))
@@ -150,241 +190,334 @@ async def process_chair(callback: types.CallbackQuery):
     try:
         await callback.message.delete()
     except Exception as e:
-        logger.debug(f"Xabarni o'chirib bo'lmadi: {e}")
+        logger.debug("Could not delete message: %s", e)
+
     safe_name = escape(chair_name)
-    await send_admin_menu(callback.message, f"<b>Yangi rais tayinlandi</b>\n\nRais: <b>{safe_name}</b>")
+    await send_admin_menu(
+        callback.message,
+        f"<b>Yangi rais tayinlandi ✅</b>\n\nRais: <b>{safe_name}</b>",
+    )
 
-# --- 4. MANAGE JURY ---
-@router.message(F.text == "📋 Hakamlar ro'yxati", RoleFilter("admin"))
-async def list_jury(message: types.Message):
+
+# ── 4. JURY LIST + DELETE (with confirm) ──────────────────────────────────────
+
+@router.message(F.text == "📋 Hakamlar ro'yxati", RoleFilter(Role.ADMIN))
+async def list_jury(message: types.Message) -> None:
     db = await get_db()
-    cursor = await db.execute("SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman')")
+    cursor = await db.execute(
+        "SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman')"
+    )
     users = await cursor.fetchall()
-
     if not users:
         await send_admin_menu(message, "Hakamlar ro'yxati bo'sh.")
         return
 
     builder = InlineKeyboardBuilder()
-    lines = []
+    lines   = []
     for i, (uid, name, role) in enumerate(users, 1):
-        badge = " (Rais)" if role == "chairman" else ""
-        lines.append(f"  {i}. {name}{badge}")
+        badge = " 👑" if role == Role.CHAIRMAN else ""
+        lines.append(f"  {i}. {escape(name)}{badge}")
         builder.button(text=f"❌ {name}", callback_data=f"deljury_{uid}")
     builder.adjust(1)
 
-    text = (
-        f"<b>Hakamlar ro'yxati</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
+    await message.answer(
+        "<b>Hakamlar ro'yxati</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
         + "\n".join(lines) + "\n\n"
-        f"O'chirish uchun quyidagi tugmani bosing:"
+        "O'chirish uchun quyidagi tugmani bosing:",
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML",
     )
-    await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
-@router.callback_query(F.data.startswith("deljury_"))
-async def delete_jury(callback: types.CallbackQuery):
-    if await get_user_role(callback.from_user.id) != "admin":
-        await callback.answer("Ruxsat yo'q!", show_alert=True)
-        return
+
+@router.callback_query(F.data.regexp(r"^deljury_\d+$"), RoleFilter(Role.ADMIN))
+async def delete_jury_confirm(callback: types.CallbackQuery) -> None:
     uid = int(callback.data.split("_")[1])
+    db  = await get_db()
+    cursor = await db.execute(
+        "SELECT full_name FROM users WHERE user_id = ? AND role IN ('jury', 'chairman')",
+        (uid,),
+    )
+    row = await cursor.fetchone()
+    if not row:
+        await callback.answer("Foydalanuvchi topilmadi!", show_alert=True)
+        return
 
-    # Check if the user being deleted is the chairman
-    db = await get_db()
+    safe_name = escape(row[0])
+    builder   = InlineKeyboardBuilder()
+    builder.button(text="✅ Ha, o'chirish", callback_data=f"deljury_ok_{uid}")
+    builder.button(text="❌ Bekor qilish",  callback_data="deljury_cancel")
+    builder.adjust(2)
+
+    try:
+        await callback.message.edit_text(
+            f"<b>Hakamni o'chirish</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>{safe_name}</b> ni ro'yxatdan o'chirmoqchimisiz?",
+            reply_markup=builder.as_markup(),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.debug("Could not edit message for confirm dialog: %s", e)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("deljury_ok_"), RoleFilter(Role.ADMIN))
+async def delete_jury_execute(callback: types.CallbackQuery) -> None:
+    uid = int(callback.data.split("_")[2])
+    db  = await get_db()
     cursor = await db.execute("SELECT role FROM users WHERE user_id = ?", (uid,))
     row = await cursor.fetchone()
-    was_chairman = row and row[0] == 'chairman'
+    was_chairman = row and row[0] == Role.CHAIRMAN
 
     await remove_user(uid)
-    await callback.answer("Hakam o'chirildi")
+    await callback.answer("Hakam o'chirildi ✅")
+
     try:
-        await callback.message.edit_text("<b>Hakam tizimdan o'chirildi.</b>", parse_mode="HTML")
+        await callback.message.edit_text(
+            "<b>Hakam tizimdan o'chirildi. ✅</b>", parse_mode="HTML"
+        )
     except Exception as e:
-        logger.debug(f"Xabarni tahrir qilib bo'lmadi: {e}")
+        logger.debug("Could not edit message after jury delete: %s", e)
 
     if was_chairman:
-        await send_admin_menu(callback.message, "<b>Rais o'chirildi!</b>\n\nYangi rais tayinlash kerak.")
+        await send_admin_menu(
+            callback.message,
+            "<b>Rais o'chirildi! ⚠️</b>\n\nYangi rais tayinlash kerak.",
+        )
     else:
-        await send_admin_menu(callback.message, "Hakamlar ro'yxati yangilandi.")
+        await send_admin_menu(callback.message, "Hakamlar ro'yxati yangilandi. ✅")
 
-# --- 5. START SESSION (Switches to Results Only) ---
-@router.message(F.text == "🗳 Yangi sessiya", RoleFilter("admin"))
-async def new_vote(message: types.Message, state: FSMContext):
+
+@router.callback_query(F.data == "deljury_cancel", RoleFilter(Role.ADMIN))
+async def delete_jury_cancel(callback: types.CallbackQuery) -> None:
+    await callback.answer("Bekor qilindi.")
+    try:
+        await callback.message.delete()
+    except Exception as e:
+        logger.debug("Could not delete confirm message: %s", e)
+
+
+# ── 5. START SESSION ───────────────────────────────────────────────────────────
+
+@router.message(F.text == "🗳 Yangi sessiya", RoleFilter(Role.ADMIN))
+async def new_vote(message: types.Message, state: FSMContext) -> None:
     status = await get_admin_dashboard_status()
-    if status['active_session']:
+    if status["active_session"]:
         await send_admin_menu(message, "Hozirda faol sessiya mavjud! Avval uni yakunlang.")
         return
-    if not status['has_chairman']:
+    if not status["has_chairman"]:
         await send_admin_menu(message, "Xatolik: Rais tayinlanmagan!")
         return
 
     await message.answer(
         "<b>Yangi sessiya</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Talabgor (PhD nomzodi) F.I.SH. kiriting:",
-        parse_mode="HTML"
+        "Talabgor (PhD nomzodi) F.I.SH. kiriting:" + CANCEL_HINT,
+        parse_mode="HTML",
     )
     await state.set_state(SessionStates.waiting_for_candidate)
 
+
 @router.message(SessionStates.waiting_for_candidate)
-async def get_cand(message: types.Message, state: FSMContext):
+async def get_cand(message: types.Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer("Iltimos, talabgor ismini matn shaklida kiriting:")
+        await message.answer(
+            "Iltimos, talabgor ismini matn shaklida kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     cand_name = message.text.strip()
-    if len(cand_name) < 2 or len(cand_name) > MAX_NAME_LENGTH:
-        await message.answer(f"Ism 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
+    if not (2 <= len(cand_name) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     await state.update_data(cand=cand_name)
+
     builder = InlineKeyboardBuilder()
     for m in range(1, 6):
         builder.button(text=f"{m} daqiqa", callback_data=f"settime_{m}")
+    builder.adjust(5)
+
     await message.answer(
         "<b>Vaqtni tanlang</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Ovoz berish davomiyligini tanlang:",
+        "Ovoz berish davomiyligini tanlang:" + CANCEL_HINT,
         reply_markup=builder.as_markup(),
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
     await state.set_state(SessionStates.waiting_for_time)
 
-@router.callback_query(F.data.startswith("settime_"))
-async def run_vote(callback: types.CallbackQuery, state: FSMContext):
+
+@router.callback_query(F.data.startswith("settime_"), RoleFilter(Role.ADMIN))
+async def run_vote(callback: types.CallbackQuery, state: FSMContext) -> None:
     minutes = int(callback.data.split("_")[1])
-    data = await state.get_data()
-    c_name = data.get('cand')
+    data    = await state.get_data()
+    c_name  = data.get("cand")
     if not c_name:
         await callback.answer("Sessiya ma'lumotlari topilmadi. Qaytadan boshlang.", show_alert=True)
         await state.clear()
         return
 
-    db = await get_db()
-    cursor = await db.execute("INSERT INTO sessions (candidate_name, is_active) VALUES (?, 1)", (c_name,))
-    s_id = cursor.lastrowid
-    await db.commit()
+    await state.clear()
 
-    cursor = await db.execute("SELECT user_id FROM users WHERE role IN ('jury', 'chairman')")
-    voters = [r[0] for r in await cursor.fetchall()]
-
+    s_id   = await _create_session(c_name, minutes)
+    voters = await _get_voter_ids()
     if not voters:
         await callback.message.edit_text("Xatolik: Hakamlar yo'q!")
-        await state.clear()
         return
 
-    # Broadcast ballot
+    await _broadcast_ballot(callback.bot, voters, c_name, s_id, minutes)
+    await _notify_admin_session_started(callback.message, c_name, minutes)
+
+    task = asyncio.create_task(_timer_task(callback.bot, s_id, minutes * 60))
+    register_timer(s_id, task)
+
+    try:
+        await callback.message.delete()
+    except Exception as e:
+        logger.debug("Could not delete time-selector message: %s", e)
+
+
+async def _create_session(c_name: str, minutes: int) -> int:
+    db = await get_db()
+    cursor = await db.execute(
+        "INSERT INTO sessions (candidate_name, is_active, started_at, duration_seconds) "
+        "VALUES (?, 1, ?, ?)",
+        (c_name, int(time.time()), minutes * 60),
+    )
+    await db.commit()
+    return cursor.lastrowid
+
+
+async def _get_voter_ids() -> list[int]:
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT user_id FROM users WHERE role IN ('jury', 'chairman')"
+    )
+    return [r[0] for r in await cursor.fetchall()]
+
+
+async def _broadcast_ballot(bot, voter_ids: list[int], c_name: str, s_id: int, minutes: int) -> None:
     safe_name = escape(c_name)
-    builder = InlineKeyboardBuilder()
-    builder.button(text="Roziman", callback_data=f"vote_yes_{s_id}")
-    builder.button(text="Rozi emasman", callback_data=f"vote_no_{s_id}")
+    builder   = InlineKeyboardBuilder()
+    builder.button(text="✅ Roziman",      callback_data=f"vote_yes_{s_id}")
+    builder.button(text="❌ Rozi emasman", callback_data=f"vote_no_{s_id}")
 
     ballot_text = (
-        f"<b>BYULLETEN</b>\n"
+        f"<b>🗳 BYULLETEN</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Talabgor: <b>{safe_name}</b>\n"
         f"Vaqt: <b>{minutes} daqiqa</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"Ovoz berish yashirin.\n\n"
+        f"🔒 Ovoz berish yashirin.\n\n"
         f"Quyidagi tugmalardan birini bosing:"
     )
-
-    for v_id in voters:
+    for v_id in voter_ids:
         try:
-            await callback.bot.send_message(
-                v_id,
-                ballot_text,
+            await bot.send_message(
+                v_id, ballot_text,
                 reply_markup=builder.as_markup(),
-                parse_mode="HTML"
+                parse_mode="HTML",
             )
         except Exception as e:
-            logger.warning(f"Byulleten {v_id} ga yuborib bo'lmadi: {e}")
+            logger.warning("Could not send ballot to voter %s: %s", v_id, e)
 
-    await state.clear()
 
-    # Switch admin keyboard to Results-only mode
-    status = await get_admin_dashboard_status()
-
-    kb = get_menu_keyboard(
-        "admin",
-        jury_count=status['jury_count'],
-        has_chairman=True,
-        active_session=True
-    )
-
-    await callback.message.answer(
-        f"<b>Ovoz berish boshlandi</b>\n"
+async def _notify_admin_session_started(message: types.Message, c_name: str, minutes: int) -> None:
+    safe_name = escape(c_name)
+    kb = get_menu_keyboard(Role.ADMIN, has_chairman=True, active_session=True)
+    await message.answer(
+        f"<b>Ovoz berish boshlandi ✅</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Talabgor: <b>{safe_name}</b>\n"
         f"Vaqt: <b>{minutes} daqiqa</b>\n\n"
         f"Boshqaruv paneli vaqtincha cheklandi.",
         parse_mode="HTML",
-        reply_markup=kb
+        reply_markup=kb,
     )
 
-    task = asyncio.create_task(timer_task(callback.bot, s_id, minutes * 60))
-    active_timers[s_id] = task
-    try:
-        await callback.message.delete()
-    except Exception as e:
-        logger.debug(f"Xabarni o'chirib bo'lmadi: {e}")
 
-async def timer_task(bot, s_id, seconds):
+async def _timer_task(bot, s_id: int, seconds: int) -> None:
     try:
         await asyncio.sleep(seconds)
         db = await get_db()
         cursor = await db.execute("SELECT is_active FROM sessions WHERE id = ?", (s_id,))
         row = await cursor.fetchone()
-        active = row[0] if row else 0
-        if active:
+        if row and row[0]:
             await finalize_session(bot, s_id)
     except asyncio.CancelledError:
-        pass  # Timer cancelled because all votes came in early
+        pass
     except Exception as e:
-        logger.error(f"Timer xatolik (sessiya {s_id}): {e}")
+        logger.error("Timer error for session %s: %s", s_id, e)
 
-# --- 6. VIEW RESULTS ---
-@router.message(F.text == "📊 Natijalar", RoleFilter("admin"))
-@router.message(Command("natijalar"), RoleFilter("admin"))
-async def show_results_admin(message: types.Message):
 
+# ── 6. VIEW RESULTS (admin — aggregate only during active session) ─────────────
+
+@router.message(F.text == "📊 Natijalar", RoleFilter(Role.ADMIN))
+@router.message(Command("natijalar"), RoleFilter(Role.ADMIN))
+async def show_results_admin(message: types.Message) -> None:
     db = await get_db()
-    cursor = await db.execute("SELECT id, candidate_name, is_active FROM sessions ORDER BY id DESC LIMIT 1")
+    cursor = await db.execute(
+        "SELECT id, candidate_name, is_active FROM sessions ORDER BY id DESC LIMIT 1"
+    )
     session = await cursor.fetchone()
-
     if not session:
         await send_admin_menu(message, "Sessiya topilmadi.")
         return
 
     s_id, c_name, is_active = session
-
     if not is_active:
-        await send_admin_menu(message, "Ovoz berish yakunlangan.")
+        await send_admin_menu(message, "Faol sessiya yo'q. Yangi sessiyani boshlang.")
         return
 
     rows, yes, no, total, voted = await get_detailed_results(s_id)
-    safe_name = escape(c_name)
+    safe_name   = escape(c_name)
     total_votes = yes + no
-    yes_pct = round(yes / total_votes * 100) if total_votes else 0
-    no_pct = round(no / total_votes * 100) if total_votes else 0
-    not_voted = total - voted
+    yes_pct     = round(yes / total_votes * 100) if total_votes else 0
+    no_pct      = round(no  / total_votes * 100) if total_votes else 0
+    not_voted   = total - voted
 
-    detail_lines = []
-    for i, (name, c) in enumerate(rows, 1):
-        if c == 'yes':
-            status = "Roziman"
-        elif c == 'no':
-            status = "Qarshi"
-        else:
-            status = "Ovoz bermadi"
-        detail_lines.append(f"  {i}. {escape(name)} — {status}")
-
-    text = (
-        f"<b>Joriy natijalar</b>\n"
+    # During active voting show aggregate only — individual breakdown
+    # is sent to admin automatically when the session is finalized.
+    await message.answer(
+        f"<b>⏳ Joriy natijalar</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Talabgor: <b>{safe_name}</b>\n\n"
         f"Ovoz berganlar: <b>{voted}</b> / {total}\n"
         f"Ovoz bermaganlar: <b>{not_voted}</b>\n\n"
-        f"Roziman: <b>{yes}</b> ({yes_pct}%)\n"
-        f"Qarshi: <b>{no}</b> ({no_pct}%)\n"
+        f"✅ Roziman: <b>{yes}</b> ({yes_pct}%)\n"
+        f"❌ Qarshi:  <b>{no}</b> ({no_pct}%)\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"<b>Batafsil:</b>\n" + "\n".join(detail_lines)
+        f"<i>Ovoz berish yakunlangach, batafsil hisobot yuboriladi.</i>",
+        parse_mode="HTML",
     )
-    await message.answer(text, parse_mode="HTML")
+
+
+# ── 7. SESSION HISTORY ─────────────────────────────────────────────────────────
+
+@router.message(Command("tarix"), RoleFilter([Role.ADMIN, Role.DEV]))
+async def session_history(message: types.Message) -> None:
+    history = await get_session_history(limit=5)
+    if not history:
+        await message.answer("Hali yakunlangan sessiyalar yo'q.")
+        return
+
+    lines = []
+    for i, s in enumerate(history, 1):
+        safe_name = escape(s["candidate_name"])
+        total     = s["yes"] + s["no"]
+        yes_pct   = round(s["yes"] / total * 100) if total else 0
+        lines.append(
+            f"{i}. <b>{safe_name}</b>\n"
+            f"   ✅ {s['yes']} ({yes_pct}%)  ❌ {s['no']}"
+        )
+
+    await message.answer(
+        "<b>📜 So'nggi sessiyalar tarixi</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        + "\n\n".join(lines),
+        parse_mode="HTML",
+    )
