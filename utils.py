@@ -73,6 +73,7 @@ def get_menu_keyboard(
                 builder.button(text="🗳 Yangi sessiya")
 
     elif role in Role.JURY_LIKE:
+        builder.button(text="✏️ Ismni o'zgartirish")
         builder.button(text="📊 Natijalar")
         builder.button(text="👤 Profilim")
 
@@ -89,6 +90,13 @@ async def build_admin_keyboard() -> ReplyKeyboardMarkup:
         has_chairman=status["has_chairman"],
         active_session=status["active_session"],
     )
+
+
+def get_cancel_keyboard() -> ReplyKeyboardMarkup:
+    """Single-button keyboard shown during name-editing FSM steps."""
+    builder = ReplyKeyboardBuilder()
+    builder.button(text="❌ Bekor qilish")
+    return builder.as_markup(resize_keyboard=True)
 
 
 # ── Results helpers ────────────────────────────────────────────────────────────

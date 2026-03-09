@@ -4,14 +4,20 @@ from html import escape
 import aiosqlite
 from aiogram import Router, types, F
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import StatesGroup, State
 
 from constants import Role
-from database import get_db, save_vote, get_session_time_remaining
-from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter
+from database import get_db, save_vote, get_session_time_remaining, update_user_name, MAX_NAME_LENGTH
+from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter, get_cancel_keyboard, get_menu_keyboard
 
 logger = logging.getLogger(__name__)
 
 router = Router()
+
+
+class EditNameState(StatesGroup):
+    waiting_for_full_name = State()
 
 
 # ── 1. VOTING HANDLER ─────────────────────────────────────────────────────────
@@ -90,12 +96,28 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
         await finalize_session(callback.bot, s_id)
 
 
-# ── 2. VIEW RESULTS ───────────────────────────────────────────────────────────
+# ── 2. EDIT NAME (entry) ──────────────────────────────────────────────────────
+
+@router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.JURY_LIKE))
+async def edit_name_start(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(
+        "<b>Ismni o'zgartirish</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "<b>Yangi to'liq ismingizni kiriting:</b>",
+        parse_mode="HTML",
+        reply_markup=get_cancel_keyboard(),
+    )
+    await state.set_state(EditNameState.waiting_for_full_name)
+
+
+# ── 3. VIEW RESULTS ───────────────────────────────────────────────────────────
 
 @router.message(F.text == "📊 Natijalar", RoleFilter([Role.CHAIRMAN, Role.JURY, Role.DEV]))
 @router.message(Command("natijalar"), RoleFilter([Role.CHAIRMAN, Role.JURY, Role.DEV]))
-async def show_results_jury(message: types.Message) -> None:
+async def show_results_jury(message: types.Message, state: FSMContext) -> None:
     """Aggregate-only results for jury/chairman/dev. Admin detail view is in admin.py."""
+    await state.clear()
     db = await get_db()
     cursor = await db.execute(
         "SELECT id, candidate_name, is_active FROM sessions ORDER BY id DESC LIMIT 1"
@@ -128,10 +150,11 @@ async def show_results_jury(message: types.Message) -> None:
     )
 
 
-# ── 3. TIME REMAINING ─────────────────────────────────────────────────────────
+# ── 4. TIME REMAINING ─────────────────────────────────────────────────────────
 
 @router.message(Command("vaqt"), RoleFilter([Role.CHAIRMAN, Role.JURY]))
-async def check_time(message: types.Message) -> None:
+async def check_time(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     db = await get_db()
     cursor = await db.execute("SELECT id FROM sessions WHERE is_active = 1")
     row    = await cursor.fetchone()
@@ -151,10 +174,11 @@ async def check_time(message: types.Message) -> None:
     )
 
 
-# ── 4. PROFILE ─────────────────────────────────────────────────────────────────
+# ── 5. PROFILE ─────────────────────────────────────────────────────────────────
 
 @router.message(F.text == "👤 Profilim", RoleFilter([Role.CHAIRMAN, Role.JURY]))
-async def show_profile(message: types.Message) -> None:
+async def show_profile(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     db = await get_db()
     cursor = await db.execute(
         "SELECT full_name, role FROM users WHERE user_id = ?", (message.from_user.id,)
@@ -175,3 +199,36 @@ async def show_profile(message: types.Message) -> None:
         f"Rol: <b>{role_label}</b>",
         parse_mode="HTML",
     )
+
+
+# ── 6. FSM STATE HANDLERS — registered last so menu buttons always take priority ─
+
+@router.message(EditNameState.waiting_for_full_name)
+async def edit_name_done(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer(
+            "Iltimos, to'liq ismingizni matn shaklida kiriting:",
+            reply_markup=get_cancel_keyboard(),
+        )
+        return
+    full_name = message.text.strip()
+    if not (2 <= len(full_name) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:",
+            reply_markup=get_cancel_keyboard(),
+        )
+        return
+    await update_user_name(message.from_user.id, full_name)
+    await state.clear()
+    safe_name = escape(full_name)
+    db = await get_db()
+    cursor = await db.execute("SELECT role FROM users WHERE user_id = ?", (message.from_user.id,))
+    row = await cursor.fetchone()
+    role = row[0] if row else Role.JURY
+    kb = get_menu_keyboard(role)
+    await message.answer(
+        f"<b>Ism muvaffaqiyatli o'zgartirildi ✅</b>\n\nYangi ism: <b>{safe_name}</b>",
+        parse_mode="HTML",
+        reply_markup=kb,
+    )
+
