@@ -13,6 +13,7 @@ from database import init_db, close_stale_sessions, cleanup_expired_invites, clo
 
 # Now import handlers since ENV is already loaded
 from handlers import common, dev, admin, jury
+from handlers.common import fallback_router
 
 def _configure_logging() -> None:
     """
@@ -81,6 +82,8 @@ async def start_bot():
         dp.include_router(dev.router)
         dp.include_router(admin.router)
         dp.include_router(jury.router)
+        # Fallback must be last — catches anything not handled above
+        dp.include_router(fallback_router)
     
         tg_host = os.getenv("TELEGRAM_API_HOST") or "api.telegram.org"
         connect_timeout_s = float(os.getenv("TELEGRAM_CONNECT_TIMEOUT_S") or "10")
