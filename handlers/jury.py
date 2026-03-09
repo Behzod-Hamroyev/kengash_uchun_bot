@@ -1,132 +1,177 @@
 import logging
 from html import escape
+
+import aiosqlite
 from aiogram import Router, types, F
 from aiogram.filters import Command
-from database import get_db, save_vote
-from utils import active_timers, finalize_session, get_detailed_results, RoleFilter
+
+from constants import Role
+from database import get_db, save_vote, get_session_time_remaining
+from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter
 
 logger = logging.getLogger(__name__)
 
 router = Router()
 
-# --- 1. VOTING HANDLER (CALLBACKS) ---
+
+# ── 1. VOTING HANDLER ─────────────────────────────────────────────────────────
+
 @router.callback_query(F.data.startswith("vote_"))
-async def handle_jury_vote(callback: types.CallbackQuery):
-    # Data format: vote_yes_12 or vote_no_12
-    parts = callback.data.split("_")
-    choice = parts[1] # 'yes' or 'no'
-    s_id = int(parts[2])
-    uid = callback.from_user.id
+async def handle_jury_vote(callback: types.CallbackQuery) -> None:
+    parts  = callback.data.split("_")
+    choice = parts[1]        # 'yes' or 'no'
+    s_id   = int(parts[2])
+    uid    = callback.from_user.id
 
     db = await get_db()
-    # 1. Verify voter is actually a jury/chairman member
+
+    # 1. Verify voter role.
     cursor = await db.execute("SELECT role FROM users WHERE user_id = ?", (uid,))
-    voter = await cursor.fetchone()
-    if not voter or voter[0] not in ('jury', 'chairman'):
+    voter  = await cursor.fetchone()
+    if not voter or voter[0] not in Role.JURY_LIKE:
         await callback.answer("Sizda ovoz berish huquqi yo'q!", show_alert=True)
         return
 
-    # 2. Check if session is still active (timer hasn't run out)
+    # 2. Ensure session is still active.
     cursor = await db.execute("SELECT is_active FROM sessions WHERE id = ?", (s_id,))
-    row = await cursor.fetchone()
+    row    = await cursor.fetchone()
     if not row or not row[0]:
         await callback.answer("Ovoz berish vaqti tugagan!", show_alert=True)
         try:
             await callback.message.delete()
         except Exception as e:
-            logger.debug(f"Eskirgan byulletenni o'chirib bo'lmadi: {e}")
+            logger.debug("Could not delete stale ballot: %s", e)
         return
 
-    # 3. Check for double voting
-    cursor = await db.execute("SELECT 1 FROM votes WHERE user_id = ? AND session_id = ?", (uid, s_id))
+    # 3. Guard against double-vote before hitting the DB.
+    cursor = await db.execute(
+        "SELECT 1 FROM votes WHERE user_id = ? AND session_id = ?", (uid, s_id)
+    )
     if await cursor.fetchone():
         await callback.answer("Siz allaqachon ovoz bergansiz!", show_alert=True)
         return
 
-    # 4. Save Vote (with UNIQUE constraint safety net)
+    # 4. Save vote — UNIQUE constraint is the final race-condition safety net.
     try:
         await save_vote(s_id, uid, choice)
-    except Exception:
+    except aiosqlite.IntegrityError:
         await callback.answer("Siz allaqachon ovoz bergansiz!", show_alert=True)
         return
-    await callback.answer("Ovozingiz qabul qilindi.")
+    except Exception:
+        logger.exception("Unexpected error saving vote: session=%s user=%s", s_id, uid)
+        await callback.answer("Xatolik yuz berdi. Qayta urinib ko'ring.", show_alert=True)
+        return
 
-    vote_label = "Roziman" if choice == "yes" else "Qarshi"
+    await callback.answer("Ovozingiz qabul qilindi. ✅")
+
+    vote_label = "Roziman ✅" if choice == "yes" else "Rozi emasman ❌"
     try:
         await callback.message.edit_text(
-            f"<b>Ovozingiz qabul qilindi</b>\n\n"
+            f"<b>Ovozingiz qabul qilindi ✅</b>\n\n"
             f"Sizning ovozingiz: <b>{vote_label}</b>",
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
     except Exception as e:
-        logger.debug(f"Byulleten xabarini tahrir qilib bo'lmadi: {e}")
+        logger.debug("Could not edit ballot message after vote: %s", e)
 
-    # 5. Check for Auto-Close (If everyone has voted)
-    cursor = await db.execute("SELECT COUNT(*) FROM users WHERE role IN ('jury', 'chairman')")
+    # 5. Auto-close if everyone has voted.
+    cursor = await db.execute(
+        "SELECT COUNT(*) FROM users WHERE role IN ('jury', 'chairman')"
+    )
     total_voters = (await cursor.fetchone())[0]
 
-    cursor = await db.execute("SELECT COUNT(*) FROM votes WHERE session_id = ?", (s_id,))
+    cursor = await db.execute(
+        "SELECT COUNT(*) FROM votes WHERE session_id = ?", (s_id,)
+    )
     votes_cast = (await cursor.fetchone())[0]
 
     if votes_cast >= total_voters:
-        if s_id in active_timers:
-            active_timers[s_id].cancel()
-            del active_timers[s_id]
-
+        cancel_timer(s_id)
         await finalize_session(callback.bot, s_id)
 
-# --- 2. VIEW RESULTS (CHAIRMAN/JURY) ---
-@router.message(F.text == "📊 Natijalar", RoleFilter(["chairman", "jury", "dev"]))
-@router.message(Command("natijalar"), RoleFilter(["chairman", "jury", "dev"]))
-async def show_results_jury(message: types.Message):
-    """Shows anonymous stats to Chairman/Jury.
-    Admins are handled in admin.py (registered first)."""
-    db = await get_db()
-    cursor = await db.execute("SELECT id, candidate_name FROM sessions ORDER BY id DESC LIMIT 1")
-    session = await cursor.fetchone()
 
+# ── 2. VIEW RESULTS ───────────────────────────────────────────────────────────
+
+@router.message(F.text == "📊 Natijalar", RoleFilter([Role.CHAIRMAN, Role.JURY, Role.DEV]))
+@router.message(Command("natijalar"), RoleFilter([Role.CHAIRMAN, Role.JURY, Role.DEV]))
+async def show_results_jury(message: types.Message) -> None:
+    """Aggregate-only results for jury/chairman/dev. Admin detail view is in admin.py."""
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT id, candidate_name, is_active FROM sessions ORDER BY id DESC LIMIT 1"
+    )
+    session = await cursor.fetchone()
     if not session:
         await message.answer("Hozircha sessiyalar yo'q.")
         return
 
-    s_id, c_name = session
+    s_id, c_name, is_active = session
     _, yes, no, total, voted = await get_detailed_results(s_id)
-    safe_name = escape(c_name)
+
+    safe_name   = escape(c_name)
     total_votes = yes + no
-    yes_pct = round(yes / total_votes * 100) if total_votes else 0
-    no_pct = round(no / total_votes * 100) if total_votes else 0
-    not_voted = total - voted
+    yes_pct     = round(yes / total_votes * 100) if total_votes else 0
+    no_pct      = round(no  / total_votes * 100) if total_votes else 0
+    not_voted   = total - voted
+    status_line = "⏳ Ovoz berish jarayonda" if is_active else "✅ Ovoz berish yakunlandi"
 
     await message.answer(
-        f"<b>Natijalar</b>\n"
+        f"<b>📊 Natijalar</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"Holat: {status_line}\n"
         f"Talabgor: <b>{safe_name}</b>\n\n"
         f"Ovoz berganlar: <b>{voted}</b> / {total}\n"
         f"Ovoz bermaganlar: <b>{not_voted}</b>\n\n"
-        f"Roziman: <b>{yes}</b> ({yes_pct}%)\n"
-        f"Qarshi: <b>{no}</b> ({no_pct}%)",
-        parse_mode="HTML"
+        f"✅ Roziman: <b>{yes}</b> ({yes_pct}%)\n"
+        f"❌ Qarshi:  <b>{no}</b> ({no_pct}%)",
+        parse_mode="HTML",
     )
 
-# --- 3. PROFILE ---
-@router.message(F.text == "👤 Profilim", RoleFilter(["chairman", "jury"]))
-async def show_profile(message: types.Message):
-    db = await get_db()
-    cursor = await db.execute("SELECT full_name, role FROM users WHERE user_id = ?", (message.from_user.id,))
-    row = await cursor.fetchone()
 
+# ── 3. TIME REMAINING ─────────────────────────────────────────────────────────
+
+@router.message(Command("vaqt"), RoleFilter([Role.CHAIRMAN, Role.JURY]))
+async def check_time(message: types.Message) -> None:
+    db = await get_db()
+    cursor = await db.execute("SELECT id FROM sessions WHERE is_active = 1")
+    row    = await cursor.fetchone()
+    if not row:
+        await message.answer("Hozirda faol sessiya yo'q.")
+        return
+
+    remaining = await get_session_time_remaining(row[0])
+    if remaining is None:
+        await message.answer("Vaqt ma'lumoti mavjud emas.")
+        return
+
+    minutes, secs = divmod(remaining, 60)
+    await message.answer(
+        f"⏳ <b>Ovoz berish uchun qolgan vaqt:</b> {minutes} daqiqa {secs} soniya",
+        parse_mode="HTML",
+    )
+
+
+# ── 4. PROFILE ─────────────────────────────────────────────────────────────────
+
+@router.message(F.text == "👤 Profilim", RoleFilter([Role.CHAIRMAN, Role.JURY]))
+async def show_profile(message: types.Message) -> None:
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT full_name, role FROM users WHERE user_id = ?", (message.from_user.id,)
+    )
+    row = await cursor.fetchone()
     if not row:
         await message.answer("Siz tizimda ro'yxatdan o'tmagansiz.")
         return
+
     name, role = row
-    role_map = {"jury": "Hakam", "chairman": "Rais", "admin": "Kotib", "dev": "Dasturchi"}
-    role_label = role_map.get(role, role)
-    safe_name = escape(name)
+    role_label = Role.LABELS.get(role, role)
+    safe_name  = escape(name)
 
     await message.answer(
-        f"<b>Profil</b>\n"
+        f"<b>👤 Profil</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Ism: <b>{safe_name}</b>\n"
         f"Rol: <b>{role_label}</b>",
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
