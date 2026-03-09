@@ -12,13 +12,14 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from constants import Role, CANCEL_HINT
 from database import (
-    get_db, remove_user, update_user_name, get_admin_dashboard_status,
+    get_db, remove_user, get_admin_dashboard_status,
     create_invite, get_session_history, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
 )
 from utils import (
     register_timer, cancel_timer,
     finalize_session, get_detailed_results,
     get_menu_keyboard, build_admin_keyboard, RoleFilter, get_cancel_keyboard,
+    handle_edit_name_done,
 )
 
 logger = logging.getLogger(__name__)
@@ -435,26 +436,7 @@ async def session_history(message: types.Message, state: FSMContext) -> None:
 
 @router.message(EditNameState.waiting_for_full_name)
 async def edit_name_done(message: types.Message, state: FSMContext) -> None:
-    if not message.text:
-        await message.answer(
-            "Iltimos, to'liq ismingizni matn shaklida kiriting:",
-            reply_markup=get_cancel_keyboard(),
-        )
-        return
-    full_name = message.text.strip()
-    if not (2 <= len(full_name) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:",
-            reply_markup=get_cancel_keyboard(),
-        )
-        return
-    await update_user_name(message.from_user.id, full_name)
-    await state.clear()
-    safe_name = escape(full_name)
-    await send_admin_menu(
-        message,
-        f"<b>Ism muvaffaqiyatli o'zgartirildi ✅</b>\n\nYangi ism: <b>{safe_name}</b>",
-    )
+    await handle_edit_name_done(message, state)
 
 
 @router.message(SessionStates.waiting_for_candidate)

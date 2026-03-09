@@ -8,8 +8,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
 from constants import Role
-from database import get_db, save_vote, get_session_time_remaining, update_user_name, MAX_NAME_LENGTH
-from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter, get_cancel_keyboard, get_menu_keyboard
+from database import get_db, save_vote, get_session_time_remaining
+from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter, get_cancel_keyboard, handle_edit_name_done
 
 logger = logging.getLogger(__name__)
 
@@ -205,30 +205,5 @@ async def show_profile(message: types.Message, state: FSMContext) -> None:
 
 @router.message(EditNameState.waiting_for_full_name)
 async def edit_name_done(message: types.Message, state: FSMContext) -> None:
-    if not message.text:
-        await message.answer(
-            "Iltimos, to'liq ismingizni matn shaklida kiriting:",
-            reply_markup=get_cancel_keyboard(),
-        )
-        return
-    full_name = message.text.strip()
-    if not (2 <= len(full_name) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:",
-            reply_markup=get_cancel_keyboard(),
-        )
-        return
-    await update_user_name(message.from_user.id, full_name)
-    await state.clear()
-    safe_name = escape(full_name)
-    db = await get_db()
-    cursor = await db.execute("SELECT role FROM users WHERE user_id = ?", (message.from_user.id,))
-    row = await cursor.fetchone()
-    role = row[0] if row else Role.JURY
-    kb = get_menu_keyboard(role)
-    await message.answer(
-        f"<b>Ism muvaffaqiyatli o'zgartirildi ✅</b>\n\nYangi ism: <b>{safe_name}</b>",
-        parse_mode="HTML",
-        reply_markup=kb,
-    )
+    await handle_edit_name_done(message, state)
 
