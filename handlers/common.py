@@ -2,7 +2,7 @@ import os
 import logging
 from html import escape
 
-from aiogram import Router, types
+from aiogram import Router, types, F
 from aiogram.filters import CommandStart, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
@@ -102,6 +102,20 @@ async def cancel_handler(message: types.Message, state: FSMContext) -> None:
         return
     await state.clear()
     await message.answer("Bekor qilindi. ✅")
+
+
+@router.message(F.text == "❌ Bekor qilish")
+async def cancel_via_button(message: types.Message, state: FSMContext) -> None:
+    """Reply-keyboard 'Bekor qilish' button — clears any active FSM and restores the user's menu."""
+    if await state.get_state() is None:
+        return
+    await state.clear()
+    role = await get_user_role(message.from_user.id)
+    if not role:
+        await message.answer("Bekor qilindi. ✅")
+        return
+    kb = await _get_user_keyboard(role)
+    await message.answer("Bekor qilindi. ✅", reply_markup=kb)
 
 
 # ── /help ──────────────────────────────────────────────────────────────────────
@@ -251,6 +265,19 @@ async def reg_patronymic(message: types.Message, state: FSMContext) -> None:
     # Notify admins whenever a new jury member registers.
     if role == Role.JURY:
         await _notify_admins_new_jury(message, full_name)
+
+
+fallback_router = Router()
+
+
+@fallback_router.message()
+async def unknown_message(message: types.Message) -> None:
+    """Catch-all: fires only when no other handler matched."""
+    await message.answer(
+        "❓ <b>Noma'lum buyruq</b>\n\n"
+        "Iltimos, quyidagi tugmalardan foydalaning yoki /help ni yuboring.",
+        parse_mode="HTML",
+    )
 
 
 async def _notify_admins_new_jury(message: types.Message, full_name: str) -> None:
