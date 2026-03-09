@@ -18,7 +18,7 @@ from database import (
 from utils import (
     register_timer, cancel_timer,
     finalize_session, get_detailed_results,
-    get_menu_keyboard, build_admin_keyboard, RoleFilter,
+    get_menu_keyboard, build_admin_keyboard, RoleFilter, get_cancel_keyboard,
 )
 
 logger = logging.getLogger(__name__)
@@ -31,9 +31,7 @@ class SessionStates(StatesGroup):
 
 
 class EditNameState(StatesGroup):
-    waiting_for_surname    = State()
-    waiting_for_name       = State()
-    waiting_for_patronymic = State()
+    waiting_for_full_name = State()
 
 
 async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "HTML") -> None:
@@ -41,89 +39,26 @@ async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "
     await message.answer(text, reply_markup=kb, parse_mode=parse_mode)
 
 
-# ── 1. EDIT NAME ───────────────────────────────────────────────────────────────
+# ── 1. EDIT NAME (entry) ───────────────────────────────────────────────────────
 
 @router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.ADMIN))
 async def edit_name_start(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     await message.answer(
         "<b>Ismni o'zgartirish</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
+        "<b>Yangi to'liq ismingizni kiriting:</b>",
         parse_mode="HTML",
+        reply_markup=get_cancel_keyboard(),
     )
-    await state.set_state(EditNameState.waiting_for_surname)
-
-
-@router.message(EditNameState.waiting_for_surname)
-async def edit_name_surname(message: types.Message, state: FSMContext) -> None:
-    if not message.text:
-        await message.answer(
-            "Iltimos, familiyangizni matn shaklida kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
-        return
-    surname = message.text.strip()
-    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
-        return
-    await state.update_data(surname=surname)
-    await message.answer("<b>Ismingizni kiriting:</b>" + CANCEL_HINT, parse_mode="HTML")
-    await state.set_state(EditNameState.waiting_for_name)
-
-
-@router.message(EditNameState.waiting_for_name)
-async def edit_name_first(message: types.Message, state: FSMContext) -> None:
-    if not message.text:
-        await message.answer(
-            "Iltimos, ismingizni matn shaklida kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
-        return
-    first_name = message.text.strip()
-    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
-        return
-    await state.update_data(first_name=first_name)
-    await message.answer("<b>Otangizning ismini kiriting:</b>" + CANCEL_HINT, parse_mode="HTML")
-    await state.set_state(EditNameState.waiting_for_patronymic)
-
-
-@router.message(EditNameState.waiting_for_patronymic)
-async def edit_name_patronymic(message: types.Message, state: FSMContext) -> None:
-    if not message.text:
-        await message.answer(
-            "Iltimos, otangizning ismini matn shaklida kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
-        return
-    patronymic = message.text.strip()
-    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
-        return
-    data      = await state.get_data()
-    full_name = f"{data['surname']} {data['first_name']} {patronymic}"
-    await update_user_name(message.from_user.id, full_name)
-    await state.clear()
-    safe_name = escape(full_name)
-    await send_admin_menu(
-        message,
-        f"<b>Ism muvaffaqiyatli o'zgartirildi ✅</b>\n\nYangi ism: <b>{safe_name}</b>",
-    )
+    await state.set_state(EditNameState.waiting_for_full_name)
 
 
 # ── 2. JURY INVITE ─────────────────────────────────────────────────────────────
 
 @router.message(F.text == "📨 Hakam taklif havolasi", RoleFilter(Role.ADMIN))
-async def jury_link(message: types.Message) -> None:
+async def jury_link(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     token    = secrets.token_urlsafe(24)
     await create_invite(token, Role.JURY, message.from_user.id)
     bot_info = await message.bot.get_me()
@@ -141,7 +76,8 @@ async def jury_link(message: types.Message) -> None:
 # ── 3. APPOINT CHAIRMAN ────────────────────────────────────────────────────────
 
 @router.message(F.text == "👑 Rais tayinlash", RoleFilter(Role.ADMIN))
-async def set_chair(message: types.Message) -> None:
+async def set_chair(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     db = await get_db()
     cursor = await db.execute(
         "SELECT user_id, full_name FROM users WHERE role IN ('jury', 'chairman')"
@@ -202,7 +138,8 @@ async def process_chair(callback: types.CallbackQuery) -> None:
 # ── 4. JURY LIST + DELETE (with confirm) ──────────────────────────────────────
 
 @router.message(F.text == "📋 Hakamlar ro'yxati", RoleFilter(Role.ADMIN))
-async def list_jury(message: types.Message) -> None:
+async def list_jury(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     db = await get_db()
     cursor = await db.execute(
         "SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman')"
@@ -302,6 +239,7 @@ async def delete_jury_cancel(callback: types.CallbackQuery) -> None:
 
 @router.message(F.text == "🗳 Yangi sessiya", RoleFilter(Role.ADMIN))
 async def new_vote(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     status = await get_admin_dashboard_status()
     if status["active_session"]:
         await send_admin_menu(message, "Hozirda faol sessiya mavjud! Avval uni yakunlang.")
@@ -317,38 +255,6 @@ async def new_vote(message: types.Message, state: FSMContext) -> None:
         parse_mode="HTML",
     )
     await state.set_state(SessionStates.waiting_for_candidate)
-
-
-@router.message(SessionStates.waiting_for_candidate)
-async def get_cand(message: types.Message, state: FSMContext) -> None:
-    if not message.text:
-        await message.answer(
-            "Iltimos, talabgor ismini matn shaklida kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
-        return
-    cand_name = message.text.strip()
-    if not (2 <= len(cand_name) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
-        return
-    await state.update_data(cand=cand_name)
-
-    builder = InlineKeyboardBuilder()
-    for m in range(1, 6):
-        builder.button(text=f"{m} daqiqa", callback_data=f"settime_{m}")
-    builder.adjust(5)
-
-    await message.answer(
-        "<b>Vaqtni tanlang</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Ovoz berish davomiyligini tanlang:" + CANCEL_HINT,
-        reply_markup=builder.as_markup(),
-        parse_mode="HTML",
-    )
-    await state.set_state(SessionStates.waiting_for_time)
 
 
 @router.callback_query(F.data.startswith("settime_"), RoleFilter(Role.ADMIN))
@@ -458,7 +364,8 @@ async def _timer_task(bot, s_id: int, seconds: int) -> None:
 
 @router.message(F.text == "📊 Natijalar", RoleFilter(Role.ADMIN))
 @router.message(Command("natijalar"), RoleFilter(Role.ADMIN))
-async def show_results_admin(message: types.Message) -> None:
+async def show_results_admin(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     db = await get_db()
     cursor = await db.execute(
         "SELECT id, candidate_name, is_active FROM sessions ORDER BY id DESC LIMIT 1"
@@ -499,7 +406,8 @@ async def show_results_admin(message: types.Message) -> None:
 # ── 7. SESSION HISTORY ─────────────────────────────────────────────────────────
 
 @router.message(Command("tarix"), RoleFilter([Role.ADMIN, Role.DEV]))
-async def session_history(message: types.Message) -> None:
+async def session_history(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
     history = await get_session_history(limit=5)
     if not history:
         await message.answer("Hali yakunlangan sessiyalar yo'q.")
@@ -521,3 +429,62 @@ async def session_history(message: types.Message) -> None:
         + "\n\n".join(lines),
         parse_mode="HTML",
     )
+
+
+# ── 8. FSM STATE HANDLERS — registered last so menu buttons always take priority ─
+
+@router.message(EditNameState.waiting_for_full_name)
+async def edit_name_done(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer(
+            "Iltimos, to'liq ismingizni matn shaklida kiriting:",
+            reply_markup=get_cancel_keyboard(),
+        )
+        return
+    full_name = message.text.strip()
+    if not (2 <= len(full_name) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:",
+            reply_markup=get_cancel_keyboard(),
+        )
+        return
+    await update_user_name(message.from_user.id, full_name)
+    await state.clear()
+    safe_name = escape(full_name)
+    await send_admin_menu(
+        message,
+        f"<b>Ism muvaffaqiyatli o'zgartirildi ✅</b>\n\nYangi ism: <b>{safe_name}</b>",
+    )
+
+
+@router.message(SessionStates.waiting_for_candidate)
+async def get_cand(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer(
+            "Iltimos, talabgor ismini matn shaklida kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
+        return
+    cand_name = message.text.strip()
+    if not (2 <= len(cand_name) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
+        return
+    await state.update_data(cand=cand_name)
+
+    builder = InlineKeyboardBuilder()
+    for m in range(1, 6):
+        builder.button(text=f"{m} daqiqa", callback_data=f"settime_{m}")
+    builder.adjust(5)
+
+    await message.answer(
+        "<b>Vaqtni tanlang</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Ovoz berish davomiyligini tanlang:" + CANCEL_HINT,
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML",
+    )
+    await state.set_state(SessionStates.waiting_for_time)
+
