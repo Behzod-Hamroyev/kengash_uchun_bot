@@ -1,12 +1,18 @@
 import os
 import logging
 from html import escape
+
 from aiogram import Router, types
 from aiogram.filters import CommandStart, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
-from database import add_user, get_db, get_user_role, get_admin_dashboard_status, validate_invite, claim_invite, MAX_NAME_LENGTH
-from utils import get_menu_keyboard
+
+from constants import Role, CANCEL_HINT
+from database import (
+    add_user, get_db, get_user_role, get_admin_dashboard_status,
+    validate_invite, claim_invite, MAX_NAME_LENGTH,
+)
+from utils import get_menu_keyboard, build_admin_keyboard
 
 logger = logging.getLogger(__name__)
 
@@ -14,254 +20,242 @@ router = Router()
 
 DEVELOPER_ID = int(os.getenv("DEVELOPER_ID", 0))
 
+
 class RegStates(StatesGroup):
-    waiting_for_admin_surname = State()     # Familiya
-    waiting_for_admin_name = State()        # Ism
-    waiting_for_admin_patronymic = State()  # Otasining ismi
-    waiting_for_jury_surname = State()
-    waiting_for_jury_name = State()
-    waiting_for_jury_patronymic = State()
+    """Shared 3-step registration FSM for both admin and jury roles."""
+    waiting_for_surname    = State()
+    waiting_for_name       = State()
+    waiting_for_patronymic = State()
 
 
-async def _get_user_keyboard(role):
-    """Return the appropriate keyboard for an existing user's role."""
-    if role == "dev":
-        return get_menu_keyboard("dev")
-    elif role == "admin":
-        status = await get_admin_dashboard_status()
-        return get_menu_keyboard(
-            "admin",
-            jury_count=status['jury_count'],
-            has_chairman=status['has_chairman'],
-            active_session=status['active_session']
-        )
-    else:
-        return get_menu_keyboard(role)
+async def _get_user_keyboard(role: str) -> types.ReplyKeyboardMarkup:
+    if role == Role.DEV:
+        return get_menu_keyboard(Role.DEV)
+    if role == Role.ADMIN:
+        return await build_admin_keyboard()
+    return get_menu_keyboard(role)
 
+
+# ── /start ─────────────────────────────────────────────────────────────────────
 
 @router.message(CommandStart())
-async def cmd_start(message: types.Message, state: FSMContext):
+async def cmd_start(message: types.Message, state: FSMContext) -> None:
     user_id = message.from_user.id
-    args = message.text.split()
+    args  = message.text.split()
     param = args[1] if len(args) > 1 else None
 
-    # 1. Developer — always gets dev menu
+    # Developer always gets the dev menu.
     if user_id == DEVELOPER_ID:
-        await add_user(user_id, "Dasturchi", "dev")
+        await add_user(user_id, "Dasturchi", Role.DEV)
         await message.answer(
-            "<b>Assalomu alaykum, Dasturchi!</b>\n\n"
-            "Boshqaruv paneliga xush kelibsiz.",
+            "<b>Assalomu alaykum, Dasturchi!</b>\n\nBoshqaruv paneliga xush kelibsiz.",
             parse_mode="HTML",
-            reply_markup=get_menu_keyboard("dev")
+            reply_markup=get_menu_keyboard(Role.DEV),
         )
         return
 
-    # 2. No param — show existing menu or "need invite"
+    # No deep-link param — show existing menu or prompt for invite.
     if not param:
         role = await get_user_role(user_id)
         if role:
-            kb = await _get_user_keyboard(role)
-            await message.answer("Asosiy menyu:", reply_markup=kb)
+            await message.answer("Asosiy menyu:", reply_markup=await _get_user_keyboard(role))
         else:
             await message.answer(
-                "Botdan foydalanish uchun sizga taklifnoma havolasi kerak.",
-                parse_mode="HTML"
+                "Botdan foydalanish uchun sizga taklifnoma havolasi kerak.\n\n"
+                "/help — ko'proq ma'lumot"
             )
         return
 
-    # 3. Token param — invite flow
-    # Block already-registered users from re-registering
+    # Deep-link invite flow.
     existing_role = await get_user_role(user_id)
     if existing_role:
-        kb = await _get_user_keyboard(existing_role)
         await message.answer(
             "Siz allaqachon ro'yxatdan o'tgansiz.",
-            reply_markup=kb
+            reply_markup=await _get_user_keyboard(existing_role),
         )
         return
 
-    # Validate the token
     role = await validate_invite(param)
     if not role:
-        await message.answer("Bu havola yaroqsiz yoki allaqachon ishlatilgan.")
+        await message.answer(
+            "Bu havola yaroqsiz, muddati o'tgan yoki allaqachon ishlatilgan."
+        )
         return
 
-    # Store token in FSM and start 3-step registration
-    await state.update_data(invite_token=param)
-    if role == "admin":
-        await message.answer(
-            "<b>Xush kelibsiz!</b>\n\n"
-            "Admin (Kotib) sifatida ro'yxatdan o'tish uchun "
-            "quyidagi ma'lumotlarni kiriting.\n\n"
-            "<b>Familiyangizni kiriting:</b>",
-            parse_mode="HTML"
-        )
-        await state.set_state(RegStates.waiting_for_admin_surname)
-    else:
-        await message.answer(
-            "<b>Assalomu alaykum!</b>\n\n"
-            "Hakamlar hay'ati a'zosi sifatida ro'yxatdan o'tish uchun "
-            "quyidagi ma'lumotlarni kiriting.\n\n"
-            "<b>Familiyangizni kiriting:</b>",
-            parse_mode="HTML"
-        )
-        await state.set_state(RegStates.waiting_for_jury_surname)
+    await state.update_data(invite_token=param, invite_role=role)
+    role_label = Role.LABELS.get(role, role)
+    await message.answer(
+        f"<b>Xush kelibsiz!</b>\n\n"
+        f"<b>{role_label}</b> sifatida ro'yxatdan o'tish uchun "
+        f"quyidagi ma'lumotlarni kiriting.\n\n"
+        f"<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
+        parse_mode="HTML",
+    )
+    await state.set_state(RegStates.waiting_for_surname)
 
+
+# ── /cancel ────────────────────────────────────────────────────────────────────
 
 @router.message(Command("cancel"))
-async def cancel_handler(message: types.Message, state: FSMContext):
-    current = await state.get_state()
-    if current is None:
+async def cancel_handler(message: types.Message, state: FSMContext) -> None:
+    if await state.get_state() is None:
         return
     await state.clear()
-    await message.answer("Bekor qilindi.")
+    await message.answer("Bekor qilindi. ✅")
 
 
-# ── ADMIN REGISTRATION: 3 steps ──
+# ── /help ──────────────────────────────────────────────────────────────────────
 
-@router.message(RegStates.waiting_for_admin_surname)
-async def register_admin_surname(message: types.Message, state: FSMContext):
+@router.message(Command("help"))
+async def help_handler(message: types.Message) -> None:
+    uid  = message.from_user.id
+    role = await get_user_role(uid)
+
+    if uid == DEVELOPER_ID or role == Role.DEV:
+        text = (
+            "<b>🛠 Dasturchi buyruqlari</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "📋 <b>Adminlar ro'yxati</b> — adminlarni ko'rish va o'chirish\n"
+            "➕ <b>Admin qo'shish</b> — yangi admin uchun havola yaratish\n\n"
+            "<b>Buyruqlar:</b>\n"
+            "/start — Asosiy menyuga qaytish\n"
+            "/tarix — So'nggi sessiyalar tarixi\n"
+            "/help — Ushbu yordam\n"
+        )
+    elif role == Role.ADMIN:
+        text = (
+            "<b>📋 Kotib (Admin) buyruqlari</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "📨 <b>Hakam taklif havolasi</b> — yangi hakam uchun bir martalik havola\n"
+            "✏️ <b>Ismni o'zgartirish</b> — o'z F.I.SH.ni yangilash\n"
+            "👑 <b>Rais tayinlash</b> — hakamlar orasidan rais belgilash\n"
+            "📋 <b>Hakamlar ro'yxati</b> — ro'yxatni ko'rish va o'chirish\n"
+            "🗳 <b>Yangi sessiya</b> — ovoz berish sessiyasini boshlash\n"
+            "📊 <b>Natijalar</b> — faol sessiya natijalarini ko'rish\n\n"
+            "<b>Buyruqlar:</b>\n"
+            "/start — Asosiy menyuga qaytish\n"
+            "/tarix — So'nggi sessiyalar tarixi\n"
+            "/help — Ushbu yordam\n"
+            "/cancel — Amalni bekor qilish\n"
+        )
+    elif role in Role.JURY_LIKE:
+        text = (
+            "<b>⚖️ Hakam buyruqlari</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "📊 <b>Natijalar</b> — joriy yoki oxirgi sessiya natijasi\n"
+            "👤 <b>Profilim</b> — o'z profilingizni ko'rish\n\n"
+            "<b>Buyruqlar:</b>\n"
+            "/start — Asosiy menyuga qaytish\n"
+            "/vaqt — Ovoz berish uchun qolgan vaqt\n"
+            "/help — Ushbu yordam\n"
+        )
+    else:
+        text = (
+            "Botdan foydalanish uchun taklifnoma havolasi kerak.\n\n"
+            "Agar havolangiz bo'lsa, uni bosing yoki /start ni havolangiz bilan yuboring."
+        )
+
+    await message.answer(text, parse_mode="HTML")
+
+
+# ── Registration FSM (shared for admin + jury) ─────────────────────────────────
+
+@router.message(RegStates.waiting_for_surname)
+async def reg_surname(message: types.Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer("Iltimos, familiyangizni matn shaklida kiriting:")
+        await message.answer(
+            "Iltimos, familiyangizni matn shaklida kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     surname = message.text.strip()
-    if len(surname) < 2 or len(surname) > MAX_NAME_LENGTH:
-        await message.answer(f"Familiya 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
+    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     await state.update_data(surname=surname)
-    await message.answer("<b>Ismingizni kiriting:</b>", parse_mode="HTML")
-    await state.set_state(RegStates.waiting_for_admin_name)
+    await message.answer("<b>Ismingizni kiriting:</b>" + CANCEL_HINT, parse_mode="HTML")
+    await state.set_state(RegStates.waiting_for_name)
 
 
-@router.message(RegStates.waiting_for_admin_name)
-async def register_admin_name(message: types.Message, state: FSMContext):
+@router.message(RegStates.waiting_for_name)
+async def reg_name(message: types.Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer("Iltimos, ismingizni matn shaklida kiriting:")
+        await message.answer(
+            "Iltimos, ismingizni matn shaklida kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     first_name = message.text.strip()
-    if len(first_name) < 2 or len(first_name) > MAX_NAME_LENGTH:
-        await message.answer(f"Ism 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
+    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     await state.update_data(first_name=first_name)
-    await message.answer("<b>Otangizning ismini kiriting:</b>", parse_mode="HTML")
-    await state.set_state(RegStates.waiting_for_admin_patronymic)
+    await message.answer("<b>Otangizning ismini kiriting:</b>" + CANCEL_HINT, parse_mode="HTML")
+    await state.set_state(RegStates.waiting_for_patronymic)
 
 
-@router.message(RegStates.waiting_for_admin_patronymic)
-async def register_admin_patronymic(message: types.Message, state: FSMContext):
+@router.message(RegStates.waiting_for_patronymic)
+async def reg_patronymic(message: types.Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer("Iltimos, otangizning ismini matn shaklida kiriting:")
+        await message.answer(
+            "Iltimos, otangizning ismini matn shaklida kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
     patronymic = message.text.strip()
-    if len(patronymic) < 2 or len(patronymic) > MAX_NAME_LENGTH:
-        await message.answer(f"Otasining ismi 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
+    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
+            parse_mode="HTML",
+        )
         return
 
-    data = await state.get_data()
+    data  = await state.get_data()
     token = data.get("invite_token")
     if not token:
         await state.clear()
         await message.answer("Xatolik: taklifnoma topilmadi. Qaytadan urinib ko'ring.")
         return
 
-    # Atomically claim the invite
     role = await claim_invite(token, message.from_user.id)
     if not role:
         await state.clear()
-        await message.answer("Bu havola yaroqsiz yoki allaqachon ishlatilgan.")
+        await message.answer(
+            "Bu havola yaroqsiz, muddati o'tgan yoki allaqachon ishlatilgan."
+        )
         return
 
-    full_name = f"{data['surname']} {data['first_name']} {patronymic}"
-    await add_user(message.from_user.id, full_name, "admin")
+    full_name  = f"{data['surname']} {data['first_name']} {patronymic}"
+    await add_user(message.from_user.id, full_name, role)
     await state.clear()
 
-    kb = await _get_user_keyboard("admin")
-    await message.answer(
-        f"<b>Ro'yxatdan o'tish muvaffaqiyatli!</b>\n\n"
-        f"Ism: <b>{full_name}</b>\n"
-        f"Rol: Admin (Kotib)\n\n"
-        f"Quyidagi tugmalardan foydalanishingiz mumkin:",
-        parse_mode="HTML",
-        reply_markup=kb
-    )
-
-
-# ── JURY REGISTRATION: 3 steps ──
-
-@router.message(RegStates.waiting_for_jury_surname)
-async def register_jury_surname(message: types.Message, state: FSMContext):
-    if not message.text:
-        await message.answer("Iltimos, familiyangizni matn shaklida kiriting:")
-        return
-    surname = message.text.strip()
-    if len(surname) < 2 or len(surname) > MAX_NAME_LENGTH:
-        await message.answer(f"Familiya 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
-        return
-    await state.update_data(surname=surname)
-    await message.answer("<b>Ismingizni kiriting:</b>", parse_mode="HTML")
-    await state.set_state(RegStates.waiting_for_jury_name)
-
-
-@router.message(RegStates.waiting_for_jury_name)
-async def register_jury_name(message: types.Message, state: FSMContext):
-    if not message.text:
-        await message.answer("Iltimos, ismingizni matn shaklida kiriting:")
-        return
-    first_name = message.text.strip()
-    if len(first_name) < 2 or len(first_name) > MAX_NAME_LENGTH:
-        await message.answer(f"Ism 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
-        return
-    await state.update_data(first_name=first_name)
-    await message.answer("<b>Otangizning ismini kiriting:</b>", parse_mode="HTML")
-    await state.set_state(RegStates.waiting_for_jury_patronymic)
-
-
-@router.message(RegStates.waiting_for_jury_patronymic)
-async def register_jury_patronymic(message: types.Message, state: FSMContext):
-    if not message.text:
-        await message.answer("Iltimos, otangizning ismini matn shaklida kiriting:")
-        return
-    patronymic = message.text.strip()
-    if len(patronymic) < 2 or len(patronymic) > MAX_NAME_LENGTH:
-        await message.answer(f"Otasining ismi 2 dan {MAX_NAME_LENGTH} gacha belgi bo'lishi kerak. Qayta kiriting:")
-        return
-
-    data = await state.get_data()
-    token = data.get("invite_token")
-    if not token:
-        await state.clear()
-        await message.answer("Xatolik: taklifnoma topilmadi. Qaytadan urinib ko'ring.")
-        return
-
-    # Atomically claim the invite
-    role = await claim_invite(token, message.from_user.id)
-    if not role:
-        await state.clear()
-        await message.answer("Bu havola yaroqsiz yoki allaqachon ishlatilgan.")
-        return
-
-    full_name = f"{data['surname']} {data['first_name']} {patronymic}"
-    await add_user(message.from_user.id, full_name, "jury")
-    await state.clear()
+    safe_name  = escape(full_name)
+    role_label = Role.LABELS.get(role, role)
+    kb = await _get_user_keyboard(role)
 
     await message.answer(
-        f"<b>Ro'yxatdan o'tish muvaffaqiyatli!</b>\n\n"
-        f"Ism: <b>{full_name}</b>\n"
-        f"Rol: Hakamlar hay'ati a'zosi\n\n"
+        f"<b>Ro'yxatdan o'tish muvaffaqiyatli! ✅</b>\n\n"
+        f"Ism: <b>{safe_name}</b>\n"
+        f"Rol: {role_label}\n\n"
         f"Quyidagi tugmalardan foydalanishingiz mumkin:",
         parse_mode="HTML",
-        reply_markup=get_menu_keyboard("jury")
+        reply_markup=kb,
     )
 
-    # Notify admins so their keyboard refreshes with updated jury count
+    # Notify admins whenever a new jury member registers.
+    if role == Role.JURY:
+        await _notify_admins_new_jury(message, full_name)
+
+
+async def _notify_admins_new_jury(message: types.Message, full_name: str) -> None:
     safe_name = escape(full_name)
-    status = await get_admin_dashboard_status()
-    admin_kb = get_menu_keyboard(
-        "admin",
-        jury_count=status['jury_count'],
-        has_chairman=status['has_chairman'],
-        active_session=status['active_session']
-    )
+    admin_kb  = await build_admin_keyboard()
     db = await get_db()
     cursor = await db.execute("SELECT user_id FROM users WHERE role = 'admin'")
     admins = await cursor.fetchall()
@@ -271,7 +265,7 @@ async def register_jury_patronymic(message: types.Message, state: FSMContext):
                 admin_id,
                 f"Yangi hakam ro'yxatdan o'tdi: <b>{safe_name}</b>",
                 parse_mode="HTML",
-                reply_markup=admin_kb
+                reply_markup=admin_kb,
             )
         except Exception as e:
-            logger.debug(f"Admin {admin_id} ga xabar yuborib bo'lmadi: {e}")
+            logger.debug("Could not notify admin %s about new jury member: %s", admin_id, e)

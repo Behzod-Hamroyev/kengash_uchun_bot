@@ -1,169 +1,226 @@
 import asyncio
 import logging
 from html import escape
+
+import aiosqlite
+from aiogram import Bot
 from aiogram.filters import BaseFilter
-from aiogram.utils.keyboard import ReplyKeyboardBuilder
 from aiogram.types import ReplyKeyboardMarkup
-from database import get_db, get_user_role
+from aiogram.utils.keyboard import ReplyKeyboardBuilder
+
+from constants import Role
+from database import get_db, get_user_role, get_admin_dashboard_status
 
 logger = logging.getLogger(__name__)
 
-# Global dictionary to manage active timer tasks
-active_timers = {}
 
+# ── Timer management ───────────────────────────────────────────────────────────
+
+_active_timers: dict[int, asyncio.Task] = {}
+
+
+def register_timer(s_id: int, task: asyncio.Task) -> None:
+    _active_timers[s_id] = task
+
+
+def cancel_timer(s_id: int) -> None:
+    task = _active_timers.pop(s_id, None)
+    if task:
+        task.cancel()
+
+
+# ── Role filter ────────────────────────────────────────────────────────────────
 
 class RoleFilter(BaseFilter):
-    """Aiogram filter that checks user role from DB before handler runs.
-    Prevents handlers from silently swallowing events for wrong roles."""
-    def __init__(self, roles):
-        self.roles = roles if isinstance(roles, (list, tuple, set)) else [roles]
+    """Aiogram filter that gates handlers by role fetched from the DB."""
+
+    def __init__(self, roles) -> None:
+        self.roles = roles if isinstance(roles, (list, tuple, set, frozenset)) else [roles]
 
     async def __call__(self, event) -> bool:
         try:
             role = await get_user_role(event.from_user.id)
             return role in self.roles
         except Exception as e:
-            logger.warning(f"RoleFilter DB xatolik: {e}")
+            logger.warning("RoleFilter DB error: %s", e)
             return False
 
-def get_menu_keyboard(role: str, jury_count=0, has_chairman=False, active_session=False) -> ReplyKeyboardMarkup:
+
+# ── Keyboard helpers ───────────────────────────────────────────────────────────
+
+def get_menu_keyboard(
+    role: str,
+    jury_count: int = 0,
+    has_chairman: bool = False,
+    active_session: bool = False,
+) -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
 
-    if role == "dev":
+    if role == Role.DEV:
         builder.button(text="📋 Adminlar ro'yxati")
         builder.button(text="➕ Admin qo'shish")
 
-    elif role == "admin":
+    elif role == Role.ADMIN:
         if active_session:
-            # DURING VOTING: Only show Results
             builder.button(text="📊 Natijalar")
         else:
-            # OUTSIDE VOTING: Management buttons only (No Results button)
             builder.button(text="📨 Hakam taklif havolasi")
             builder.button(text="✏️ Ismni o'zgartirish")
-
             if jury_count > 0:
                 builder.button(text="👑 Rais tayinlash")
                 builder.button(text="📋 Hakamlar ro'yxati")
-
             if has_chairman:
                 builder.button(text="🗳 Yangi sessiya")
 
-    elif role == "chairman":
-        builder.button(text="📊 Natijalar")
-        builder.button(text="👤 Profilim")
-
-    elif role == "jury":
+    elif role in Role.JURY_LIKE:
         builder.button(text="📊 Natijalar")
         builder.button(text="👤 Profilim")
 
     builder.adjust(2)
     return builder.as_markup(resize_keyboard=True)
 
-async def get_detailed_results(s_id):
+
+async def build_admin_keyboard() -> ReplyKeyboardMarkup:
+    """Fetch live dashboard status and return the correct admin keyboard."""
+    status = await get_admin_dashboard_status()
+    return get_menu_keyboard(
+        Role.ADMIN,
+        jury_count=status["jury_count"],
+        has_chairman=status["has_chairman"],
+        active_session=status["active_session"],
+    )
+
+
+# ── Results helpers ────────────────────────────────────────────────────────────
+
+async def get_detailed_results(s_id: int) -> tuple:
+    """Return (rows, yes, no, total, voted).
+    rows: list of (full_name, choice|None) for every jury+chairman member."""
     db = await get_db()
-    cursor = await db.execute("""
+    cursor = await db.execute(
+        """
         SELECT u.full_name, v.choice FROM users u
         LEFT JOIN votes v ON u.user_id = v.user_id AND v.session_id = ?
-        WHERE u.role IN ('jury', 'chairman')""", (s_id,))
+        WHERE u.role IN ('jury', 'chairman')
+        """,
+        (s_id,),
+    )
     rows = await cursor.fetchall()
 
-    cursor = await db.execute("SELECT choice, COUNT(*) FROM votes WHERE session_id = ? GROUP BY choice", (s_id,))
+    cursor = await db.execute(
+        "SELECT choice, COUNT(*) FROM votes WHERE session_id = ? GROUP BY choice",
+        (s_id,),
+    )
     counts = dict(await cursor.fetchall())
 
-    yes = counts.get('yes', 0)
-    no = counts.get('no', 0)
+    yes   = counts.get("yes", 0)
+    no    = counts.get("no", 0)
     total = len(rows)
     voted = yes + no
     return rows, yes, no, total, voted
 
-async def finalize_session(bot, s_id):
-    """
-    Closes session, sends reports, and RESTORES Admin menu to management mode.
-    """
+
+# ── Session finalization ───────────────────────────────────────────────────────
+
+async def finalize_session(bot: Bot, s_id: int) -> None:
+    """Atomically close a session, then broadcast final reports to all staff."""
     rows, yes, no, total, voted = await get_detailed_results(s_id)
 
     db = await get_db()
-    cursor = await db.execute("SELECT candidate_name FROM sessions WHERE id = ?", (s_id,))
+    cursor = await db.execute(
+        "SELECT candidate_name FROM sessions WHERE id = ?", (s_id,)
+    )
     row = await cursor.fetchone()
-    if not row: return
+    if not row:
+        return
     c_name = row[0]
 
-    # Atomically deactivate session — only proceed if WE are the one to close it
-    cursor = await db.execute("UPDATE sessions SET is_active = 0 WHERE id = ? AND is_active = 1", (s_id,))
+    # Only the first caller (timer vs last-vote race) proceeds.
+    cursor = await db.execute(
+        "UPDATE sessions SET is_active = 0 WHERE id = ? AND is_active = 1", (s_id,)
+    )
     await db.commit()
     if cursor.rowcount == 0:
-        return  # Already finalized by another call (timer vs last-vote race)
+        return
 
-    logger.info("Session finalized: session_id=%s candidate=%r yes=%s no=%s total=%s voted=%s", s_id, c_name, yes, no, total, voted)
+    logger.info(
+        "Session finalized: session_id=%s candidate=%r yes=%s no=%s total=%s voted=%s",
+        s_id, c_name, yes, no, total, voted,
+    )
 
-    # Fetch Admin/Chairman IDs
-    cursor = await db.execute("SELECT user_id, role FROM users WHERE role IN ('admin', 'chairman')")
+    admin_report, chair_report = _build_final_reports(c_name, rows, yes, no, total, voted)
+    admin_kb = await build_admin_keyboard()
+
+    cursor = await db.execute(
+        "SELECT user_id, role FROM users WHERE role IN ('admin', 'chairman')"
+    )
     staff = await cursor.fetchall()
+    for uid, role in staff:
+        await _send_report(bot, uid, role, admin_report, chair_report, admin_kb)
 
-    # Prepare data to restore admin menu
-    cursor = await db.execute("SELECT COUNT(*) FROM users WHERE role IN ('jury', 'chairman')")
-    jury_count = (await cursor.fetchone())[0]
 
-    cursor = await db.execute("SELECT 1 FROM users WHERE role = 'chairman'")
-    has_chairman = True if await cursor.fetchone() else False
-
-    # Generate Reports (escape user-provided names to prevent HTML injection)
-    safe_c_name = escape(c_name)
+def _build_final_reports(
+    c_name: str,
+    rows: list,
+    yes: int,
+    no: int,
+    total: int,
+    voted: int,
+) -> tuple[str, str]:
+    safe_name  = escape(c_name)
     total_votes = yes + no
     yes_pct = round(yes / total_votes * 100) if total_votes else 0
-    no_pct = round(no / total_votes * 100) if total_votes else 0
+    no_pct  = round(no  / total_votes * 100) if total_votes else 0
+    not_voted = total - voted
 
     detail_lines = []
-    for i, (name, c) in enumerate(rows, 1):
-        if c == 'yes':
-            status = "Roziman"
-        elif c == 'no':
-            status = "Qarshi"
+    for i, (name, choice) in enumerate(rows, 1):
+        if choice == "yes":
+            status = "Roziman ✅"
+        elif choice == "no":
+            status = "Qarshi ❌"
         else:
-            status = "Ovoz bermadi"
+            status = "Ovoz bermadi ⏳"
         detail_lines.append(f"  {i}. {escape(name)} — {status}")
 
-    not_voted = total - voted
-    admin_report = (
-        f"<b>Sessiya yakunlandi</b>\n"
+    header = (
+        f"<b>Sessiya yakunlandi ✅</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Talabgor: <b>{safe_c_name}</b>\n\n"
+        f"Talabgor: <b>{safe_name}</b>\n\n"
         f"Ovoz berganlar: <b>{voted}</b> / {total}\n"
         f"Ovoz bermaganlar: <b>{not_voted}</b>\n\n"
-        f"Roziman: <b>{yes}</b> ({yes_pct}%)\n"
-        f"Qarshi: <b>{no}</b> ({no_pct}%)\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"<b>Batafsil:</b>\n" + "\n".join(detail_lines)
+        f"✅ Roziman: <b>{yes}</b> ({yes_pct}%)\n"
+        f"❌ Qarshi:  <b>{no}</b> ({no_pct}%)\n"
+        f"━━━━━━━━━━━━━━━━━━━━"
     )
+    # Admin gets full per-member breakdown; chairman sees aggregate only.
+    admin_report = header + "\n<b>Batafsil:</b>\n" + "\n".join(detail_lines)
+    chair_report = header
+    return admin_report, chair_report
 
-    chair_report = (
-        f"<b>Sessiya yakunlandi</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Talabgor: <b>{safe_c_name}</b>\n\n"
-        f"Ovoz berganlar: <b>{voted}</b> / {total}\n"
-        f"Ovoz bermaganlar: <b>{not_voted}</b>\n\n"
-        f"Roziman: <b>{yes}</b> ({yes_pct}%)\n"
-        f"Qarshi: <b>{no}</b> ({no_pct}%)"
-    )
 
-    # Send messages and update keyboards
-    admin_kb = get_menu_keyboard("admin", jury_count=jury_count, has_chairman=has_chairman, active_session=False)
-    for uid, role in staff:
-        try:
-            if role == 'admin':
-                await bot.send_message(uid, admin_report, parse_mode="HTML", reply_markup=admin_kb)
-            else:
-                await bot.send_message(uid, chair_report, parse_mode="HTML")
-        except Exception as e:
-            logger.warning(f"Sessiya natijasini {uid} ga yuborib bo'lmadi: {e}")
-            # If report failed for admin, still try to restore their keyboard
-            if role == 'admin':
-                try:
-                    await bot.send_message(
-                        uid,
-                        "Sessiya yakunlandi, lekin hisobot yuborishda xatolik yuz berdi.",
-                        reply_markup=admin_kb
-                    )
-                except Exception as e2:
-                    logger.debug(f"Admin {uid} ga klaviatura tiklab bo'lmadi: {e2}")
+async def _send_report(
+    bot: Bot,
+    uid: int,
+    role: str,
+    admin_report: str,
+    chair_report: str,
+    admin_kb: ReplyKeyboardMarkup,
+) -> None:
+    try:
+        if role == Role.ADMIN:
+            await bot.send_message(uid, admin_report, parse_mode="HTML", reply_markup=admin_kb)
+        else:
+            await bot.send_message(uid, chair_report, parse_mode="HTML")
+    except Exception as e:
+        logger.warning("Failed to send session report to user %s: %s", uid, e)
+        if role == Role.ADMIN:
+            try:
+                await bot.send_message(
+                    uid,
+                    "Sessiya yakunlandi, lekin hisobot yuborishda xatolik yuz berdi.",
+                    reply_markup=admin_kb,
+                )
+            except Exception as e2:
+                logger.debug("Could not restore keyboard for admin %s: %s", uid, e2)
+
