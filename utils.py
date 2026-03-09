@@ -3,13 +3,14 @@ import logging
 from html import escape
 
 import aiosqlite
-from aiogram import Bot
+from aiogram import Bot, types
 from aiogram.filters import BaseFilter
+from aiogram.fsm.context import FSMContext
 from aiogram.types import ReplyKeyboardMarkup
 from aiogram.utils.keyboard import ReplyKeyboardBuilder
 
 from constants import Role
-from database import get_db, get_user_role, get_admin_dashboard_status
+from database import get_db, get_user_role, get_admin_dashboard_status, update_user_name, MAX_NAME_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,46 @@ def get_cancel_keyboard() -> ReplyKeyboardMarkup:
     builder = ReplyKeyboardBuilder()
     builder.button(text="❌ Bekor qilish")
     return builder.as_markup(resize_keyboard=True)
+
+
+async def handle_edit_name_done(message: types.Message, state: FSMContext) -> bool:
+    """Shared handler logic for the edit-name FSM final step (used by admin and jury).
+
+    Validates the input, updates the name in the DB, clears FSM state, and sends
+    a success reply with the appropriate role keyboard.
+    Returns True on success, False when input is invalid (and a re-prompt is sent).
+    """
+    if not message.text:
+        await message.answer(
+            "Iltimos, to'liq ismingizni matn shaklida kiriting:",
+            reply_markup=get_cancel_keyboard(),
+        )
+        return False
+
+    full_name = message.text.strip()
+    if not (2 <= len(full_name) <= MAX_NAME_LENGTH):
+        await message.answer(
+            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:",
+            reply_markup=get_cancel_keyboard(),
+        )
+        return False
+
+    await update_user_name(message.from_user.id, full_name)
+    await state.clear()
+
+    safe_name = escape(full_name)
+    role = await get_user_role(message.from_user.id)
+    if role == Role.ADMIN:
+        kb = await build_admin_keyboard()
+    else:
+        kb = get_menu_keyboard(role or Role.JURY)
+
+    await message.answer(
+        f"<b>Ism muvaffaqiyatli o'zgartirildi ✅</b>\n\nYangi ism: <b>{safe_name}</b>",
+        parse_mode="HTML",
+        reply_markup=kb,
+    )
+    return True
 
 
 # ── Results helpers ────────────────────────────────────────────────────────────
