@@ -20,5 +20,4 @@ class Role:
     ALL: frozenset[str]       = frozenset({DEV, ADMIN, CHAIRMAN, JURY})
 
 
-# Appended to every multi-step FSM prompt so users know how to abort.
-CANCEL_HINT = "\n\n<i>Bekor qilish: /cancel</i>"
+CANCEL_HINT = ""
