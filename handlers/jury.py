@@ -117,7 +117,8 @@ async def edit_name_inline_cb(callback: types.CallbackQuery, state: FSMContext) 
 
 # ── 3. TIME / STATUS ──────────────────────────────────────────────────────────
 
-@router.message(Command("holat"), F.text == "📍 Holat", RoleFilter([Role.CHAIRMAN, Role.JURY]))
+@router.message(Command("holat"), RoleFilter([Role.CHAIRMAN, Role.JURY]))
+@router.message(F.text == "📍 Holat", RoleFilter([Role.CHAIRMAN, Role.JURY]))
 async def check_time(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     db = await get_db()
