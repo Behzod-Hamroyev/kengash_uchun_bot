@@ -94,16 +94,6 @@ async def cmd_start(message: types.Message, state: FSMContext) -> None:
     await state.set_state(RegStates.waiting_for_surname)
 
 
-# ── /cancel ────────────────────────────────────────────────────────────────────
-
-@router.message(Command("cancel"))
-async def cancel_handler(message: types.Message, state: FSMContext) -> None:
-    if await state.get_state() is None:
-        return
-    await state.clear()
-    await message.answer("Bekor qilindi. ✅")
-
-
 @router.message(F.text == "❌ Bekor qilish")
 async def cancel_via_button(message: types.Message, state: FSMContext) -> None:
     """Reply-keyboard 'Bekor qilish' button — clears any active FSM and restores the user's menu."""
@@ -121,6 +111,8 @@ async def cancel_via_button(message: types.Message, state: FSMContext) -> None:
 # ── /help ──────────────────────────────────────────────────────────────────────
 
 @router.message(Command("help"))
+@router.message(Command("yordam"))
+@router.message(F.text == "📋 Yordam")
 async def help_handler(message: types.Message) -> None:
     uid  = message.from_user.id
     role = await get_user_role(uid)
@@ -133,35 +125,38 @@ async def help_handler(message: types.Message) -> None:
             "➕ <b>Admin qo'shish</b> — yangi admin uchun havola yaratish\n\n"
             "<b>Buyruqlar:</b>\n"
             "/start — Asosiy menyuga qaytish\n"
-            "/tarix — So'nggi sessiyalar tarixi\n"
+            "/tarix — So'nggi kengashlar tarixi\n"
             "/help — Ushbu yordam\n"
         )
     elif role == Role.ADMIN:
         text = (
-            "<b>📋 Kotib (Admin) buyruqlari</b>\n"
+            "<b>📋 Kotib buyruqlari</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "📨 <b>Hakam taklif havolasi</b> — yangi hakam uchun bir martalik havola\n"
-            "✏️ <b>Ismni o'zgartirish</b> — o'z F.I.SH.ni yangilash\n"
+            "👤 <b>Profilim</b> — o'z profilingizni ko'rish va ismni o'zgartirish\n"
             "👑 <b>Rais tayinlash</b> — hakamlar orasidan rais belgilash\n"
             "📋 <b>Hakamlar ro'yxati</b> — ro'yxatni ko'rish va o'chirish\n"
-            "🗳 <b>Yangi sessiya</b> — ovoz berish sessiyasini boshlash\n"
-            "📊 <b>Natijalar</b> — faol sessiya natijalarini ko'rish\n\n"
+            "🗳 <b>Yangi kengash</b> — ovoz berish kengashini boshlash\n"
+            "📊 <b>Natijalar</b> — faol kengash natijalarini ko'rish\n"
+            "📍 <b>Holat</b> — kengash uchun qolgan vaqt\n"
+            "🛑 <b>Kengashni yakunlash</b> — kengashni muddatidan oldin yakunlash\n"
+            "📜 <b>Tarix</b> — so'nggi kengashlar tarixi\n\n"
             "<b>Buyruqlar:</b>\n"
             "/start — Asosiy menyuga qaytish\n"
-            "/tarix — So'nggi sessiyalar tarixi\n"
+            "/tarix — So'nggi kengashlar tarixi\n"
+            "/holat — Kengash uchun qolgan vaqt\n"
             "/help — Ushbu yordam\n"
-            "/cancel — Amalni bekor qilish\n"
         )
     elif role in Role.JURY_LIKE:
         text = (
             "<b>⚖️ Hakam buyruqlari</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "📊 <b>Natijalar</b> — joriy yoki oxirgi sessiya natijasi\n"
-            "👤 <b>Profilim</b> — o'z profilingizni ko'rish\n\n"
+            "📍 <b>Holat</b> — faol kengash holati va qolgan vaqt\n"
+            "👤 <b>Profilim</b> — o'z profilingizni ko'rish va ismni o'zgartirish\n\n"
             "<b>Buyruqlar:</b>\n"
             "/start — Asosiy menyuga qaytish\n"
-            "/vaqt — Ovoz berish uchun qolgan vaqt\n"
-            "/help — Ushbu yordam\n"
+            "/holat — Faol kengash holati va qolgan vaqt\n"
+            "/yordam — Ushbu yordam\n"
         )
     else:
         text = (
@@ -275,7 +270,7 @@ async def unknown_message(message: types.Message) -> None:
     """Catch-all: fires only when no other handler matched."""
     await message.answer(
         "❓ <b>Noma'lum buyruq</b>\n\n"
-        "Iltimos, quyidagi tugmalardan foydalaning yoki /help ni yuboring.",
+        "Iltimos, quyidagi tugmalardan foydalaning yoki /yordam ni yuboring.",
         parse_mode="HTML",
     )
 

@@ -9,8 +9,8 @@ class Role:
 
     LABELS: dict[str, str] = {
         DEV:      "Dasturchi",
-        ADMIN:    "Kotib (Admin)",
-        CHAIRMAN: "Rais",
+        ADMIN:    "Kotib",
+        CHAIRMAN: "Hakamlar hay'ati raisi",
         JURY:     "Hakamlar hay'ati a'zosi",
     }
 
@@ -20,5 +20,4 @@ class Role:
     ALL: frozenset[str]       = frozenset({DEV, ADMIN, CHAIRMAN, JURY})
 
 
-# Appended to every multi-step FSM prompt so users know how to abort.
-CANCEL_HINT = "\n\n<i>Bekor qilish: /cancel</i>"
+CANCEL_HINT = ""

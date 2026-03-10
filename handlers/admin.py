@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import logging
 import secrets
 import time
@@ -13,13 +14,15 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from constants import Role, CANCEL_HINT
 from database import (
     get_db, remove_user, get_admin_dashboard_status,
-    create_invite, get_session_history, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
+    create_invite, get_session_time_remaining,
+    add_session_exclusions, add_session_members, get_all_past_sessions,
+    get_session_archive_detail, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
 )
 from utils import (
     register_timer, cancel_timer,
     finalize_session, get_detailed_results,
     get_menu_keyboard, build_admin_keyboard, RoleFilter, get_cancel_keyboard,
-    handle_edit_name_done,
+    finish_edit_name, build_archive_report, schedule_message_deletion,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,32 +30,66 @@ router = Router()
 
 
 class SessionStates(StatesGroup):
-    waiting_for_candidate = State()
-    waiting_for_time      = State()
+    waiting_for_surname      = State()
+    waiting_for_name         = State()
+    waiting_for_patronymic   = State()
+    waiting_for_time         = State()
+    waiting_for_confirmation = State()
 
 
 class EditNameState(StatesGroup):
-    waiting_for_full_name = State()
+    waiting_for_surname    = State()
+    waiting_for_name       = State()
+    waiting_for_patronymic = State()
 
 
-async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "HTML") -> None:
+async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "HTML") -> types.Message:
     kb = await build_admin_keyboard()
-    await message.answer(text, reply_markup=kb, parse_mode=parse_mode)
+    return await message.answer(text, reply_markup=kb, parse_mode=parse_mode)
 
 
-# ── 1. EDIT NAME (entry) ───────────────────────────────────────────────────────
+# ── 1. PROFILE + EDIT NAME ────────────────────────────────────────────────────
 
-@router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.ADMIN))
-async def edit_name_start(message: types.Message, state: FSMContext) -> None:
+@router.message(F.text == "👤 Profilim", RoleFilter(Role.ADMIN))
+async def show_profile_admin(message: types.Message, state: FSMContext) -> None:
     await state.clear()
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT full_name, role FROM users WHERE user_id = ?", (message.from_user.id,)
+    )
+    row = await cursor.fetchone()
+    if not row:
+        await message.answer("Siz tizimda ro'yxatdan o'tmagansiz.")
+        return
+
+    name, role = row
+    role_label = Role.LABELS.get(role, role)
+    safe_name  = escape(name)
+
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✏️ Ismni o'zgartirish", callback_data="edit_name_inline")
     await message.answer(
+        f"<b>👤 Profil</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"Ism: <b>{safe_name}</b>\n"
+        f"Rol: <b>{role_label}</b>",
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "edit_name_inline", RoleFilter(Role.ADMIN))
+async def edit_name_inline_cb(callback: types.CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.answer()
+    await callback.message.answer(
         "<b>Ismni o'zgartirish</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "<b>Yangi to'liq ismingizni kiriting:</b>",
+        "<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
         parse_mode="HTML",
         reply_markup=get_cancel_keyboard(),
     )
-    await state.set_state(EditNameState.waiting_for_full_name)
+    await state.set_state(EditNameState.waiting_for_surname)
 
 
 # ── 2. JURY INVITE ─────────────────────────────────────────────────────────────
@@ -64,14 +101,17 @@ async def jury_link(message: types.Message, state: FSMContext) -> None:
     await create_invite(token, Role.JURY, message.from_user.id)
     bot_info = await message.bot.get_me()
     link     = f"https://t.me/{bot_info.username}?start={token}"
-    await send_admin_menu(
+    sent = await send_admin_menu(
         message,
         f"<b>Hakam taklif havolasi</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Havola: {link}\n\n"
         f"⏳ Muddati: <b>{INVITE_EXPIRY_HOURS} soat</b>\n"
-        f"🔒 Bu havola bir martalik.",
+        f"🔒 Bu havola bir martalik.\n"
+        f"🗑 Xabar 5 daqiqadan keyin o'chadi.",
     )
+    if sent:
+        await schedule_message_deletion(message.bot, sent.chat.id, sent.message_id, delay=300)
 
 
 # ── 3. APPOINT CHAIRMAN ────────────────────────────────────────────────────────
@@ -238,24 +278,25 @@ async def delete_jury_cancel(callback: types.CallbackQuery) -> None:
 
 # ── 5. START SESSION ───────────────────────────────────────────────────────────
 
-@router.message(F.text == "🗳 Yangi sessiya", RoleFilter(Role.ADMIN))
+@router.message(F.text == "🗳 Yangi kengash", RoleFilter(Role.ADMIN))
 async def new_vote(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     status = await get_admin_dashboard_status()
     if status["active_session"]:
-        await send_admin_menu(message, "Hozirda faol sessiya mavjud! Avval uni yakunlang.")
+        await send_admin_menu(message, "Hozirda faol kengash mavjud! Avval uni yakunlang.")
         return
     if not status["has_chairman"]:
         await send_admin_menu(message, "Xatolik: Rais tayinlanmagan!")
         return
 
     await message.answer(
-        "<b>Yangi sessiya</b>\n"
+        "<b>Yangi kengash</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Talabgor (PhD nomzodi) F.I.SH. kiriting:" + CANCEL_HINT,
+        "<b>Talabgorning familiyasini kiriting:</b>",
         parse_mode="HTML",
+        reply_markup=get_cancel_keyboard(),
     )
-    await state.set_state(SessionStates.waiting_for_candidate)
+    await state.set_state(SessionStates.waiting_for_surname)
 
 
 @router.callback_query(F.data.startswith("settime_"), RoleFilter(Role.ADMIN))
@@ -264,47 +305,237 @@ async def run_vote(callback: types.CallbackQuery, state: FSMContext) -> None:
     data    = await state.get_data()
     c_name  = data.get("cand")
     if not c_name:
-        await callback.answer("Sessiya ma'lumotlari topilmadi. Qaytadan boshlang.", show_alert=True)
+        await callback.answer("Kengash ma'lumotlari topilmadi. Qaytadan boshlang.", show_alert=True)
         await state.clear()
         return
 
-    await state.clear()
+    await state.update_data(minutes=minutes, excluded_ids=[])
+    await state.set_state(SessionStates.waiting_for_confirmation)
 
-    s_id   = await _create_session(c_name, minutes)
-    voters = await _get_voter_ids()
-    if not voters:
-        await callback.message.edit_text("Xatolik: Hakamlar yo'q!")
-        return
-
-    await _broadcast_ballot(callback.bot, voters, c_name, s_id, minutes)
-    await _notify_admin_session_started(callback.message, c_name, minutes)
-
-    task = asyncio.create_task(_timer_task(callback.bot, s_id, minutes * 60))
-    register_timer(s_id, task)
-
+    kb = await _build_absentee_keyboard([])
     try:
-        await callback.message.delete()
+        await callback.message.edit_text(
+            f"<b>Ishtirok etmaydigan a'zolar</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Talabgor: <b>{escape(c_name)}</b>\n"
+            f"Vaqt: <b>{minutes} daqiqa</b>\n\n"
+            f"Kengashda <b>ishtirok etmaydigan</b> a'zolarni belgilang:\n"
+            f"✅ ishtirok etadi  •  ❌ ishtirok etmaydi",
+            reply_markup=kb,
+            parse_mode="HTML",
+        )
     except Exception as e:
-        logger.debug("Could not delete time-selector message: %s", e)
+        logger.debug("Could not edit to absentee picker: %s", e)
+    await callback.answer()
 
 
-async def _create_session(c_name: str, minutes: int) -> int:
+async def _build_absentee_keyboard(excluded_ids: list[int]) -> types.InlineKeyboardMarkup:
     db = await get_db()
     cursor = await db.execute(
-        "INSERT INTO sessions (candidate_name, is_active, started_at, duration_seconds) "
-        "VALUES (?, 1, ?, ?)",
-        (c_name, int(time.time()), minutes * 60),
+        "SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman')"
+    )
+    members = await cursor.fetchall()
+    excluded_set = set(excluded_ids)
+    builder = InlineKeyboardBuilder()
+    for uid, name, role in members:
+        badge = " 👑" if role == Role.CHAIRMAN else ""
+        prefix = "❌" if uid in excluded_set else "✅"
+        builder.button(text=f"{prefix} {name}{badge}", callback_data=f"absent_toggle_{uid}")
+    builder.button(text="🚀 Kengashni boshlash", callback_data="session_start")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+@router.callback_query(F.data.startswith("absent_toggle_"), RoleFilter(Role.ADMIN))
+async def toggle_absentee(callback: types.CallbackQuery, state: FSMContext) -> None:
+    uid  = int(callback.data.split("_")[2])
+    data = await state.get_data()
+    excluded = set(data.get("excluded_ids", []))
+    if uid in excluded:
+        excluded.discard(uid)
+    else:
+        excluded.add(uid)
+    await state.update_data(excluded_ids=list(excluded))
+    kb = await _build_absentee_keyboard(list(excluded))
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception as e:
+        logger.debug("Could not update absentee keyboard: %s", e)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "session_start", RoleFilter(Role.ADMIN))
+async def session_start_cb(callback: types.CallbackQuery, state: FSMContext) -> None:
+    data         = await state.get_data()
+    c_name       = data.get("cand")
+    minutes      = data.get("minutes")
+    excluded_ids = list(data.get("excluded_ids", []))
+
+    if not c_name or not minutes:
+        await callback.answer("Xatolik: ma'lumotlar topilmadi. Qaytadan boshlang.", show_alert=True)
+        await state.clear()
+        return
+
+    # If chairman is excluded, ask admin to pick a new one first.
+    db = await get_db()
+    cursor = await db.execute("SELECT user_id FROM users WHERE role = 'chairman'")
+    chair_row = await cursor.fetchone()
+
+    if chair_row and chair_row[0] in excluded_ids:
+        if excluded_ids:
+            placeholders = ','.join('?' * len(excluded_ids))
+            cursor = await db.execute(
+                f"SELECT user_id, full_name FROM users "
+                f"WHERE role IN ('jury', 'chairman') AND user_id NOT IN ({placeholders})",
+                excluded_ids,
+            )
+        available = await cursor.fetchall()
+        if not available:
+            await callback.answer(
+                "Barcha a'zolar ishtirok etmaydi! Kamida bitta a'zo kerak.",
+                show_alert=True,
+            )
+            return
+
+        builder = InlineKeyboardBuilder()
+        for uid, name in available:
+            builder.button(text=name, callback_data=f"session_chair_{uid}")
+        builder.adjust(1)
+        try:
+            await callback.message.edit_text(
+                "<b>⚠️ Rais ishtirok etmaydi!</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "Kengash uchun yangi rais tanlang:",
+                reply_markup=builder.as_markup(),
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            logger.debug("Could not edit for chair selection: %s", e)
+        await callback.answer()
+        return
+
+    await state.clear()
+    await callback.answer()
+    await _start_session(callback.bot, callback.message, c_name, minutes, excluded_ids)
+
+
+@router.callback_query(F.data.startswith("session_chair_"), RoleFilter(Role.ADMIN))
+async def session_set_chair(callback: types.CallbackQuery, state: FSMContext) -> None:
+    new_chair_id = int(callback.data.split("_")[2])
+    data         = await state.get_data()
+    c_name       = data.get("cand")
+    minutes      = data.get("minutes")
+    excluded_ids = list(data.get("excluded_ids", []))
+
+    if not c_name or not minutes:
+        await callback.answer("Xatolik: ma'lumotlar topilmadi.", show_alert=True)
+        await state.clear()
+        return
+
+    # Do NOT modify the global users table — this is a session-scoped override only.
+    # _start_session will record the correct chairman in sessions.chairman_id
+    # and in the session_members snapshot without touching permanent roles.
+
+    await state.clear()
+    await callback.answer()
+    await _start_session(
+        callback.bot, callback.message, c_name, minutes, excluded_ids,
+        override_chairman_id=new_chair_id,
+    )
+
+
+async def _create_session(c_name: str, minutes: int, chairman_id: int | None = None) -> int:
+    db = await get_db()
+    cursor = await db.execute(
+        "INSERT INTO sessions (candidate_name, is_active, started_at, duration_seconds, chairman_id) "
+        "VALUES (?, 1, ?, ?, ?)",
+        (c_name, int(time.time()), minutes * 60, chairman_id),
     )
     await db.commit()
     return cursor.lastrowid
 
 
-async def _get_voter_ids() -> list[int]:
+async def _get_voter_ids(excluded_ids: list[int] | None = None) -> list[int]:
     db = await get_db()
-    cursor = await db.execute(
-        "SELECT user_id FROM users WHERE role IN ('jury', 'chairman')"
-    )
+    if excluded_ids:
+        placeholders = ','.join('?' * len(excluded_ids))
+        cursor = await db.execute(
+            f"SELECT user_id FROM users WHERE role IN ('jury', 'chairman', 'admin') "
+            f"AND user_id NOT IN ({placeholders})",
+            excluded_ids,
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT user_id FROM users WHERE role IN ('jury', 'chairman', 'admin')"
+        )
     return [r[0] for r in await cursor.fetchall()]
+
+
+async def _get_voter_details(excluded_ids: list[int] | None = None) -> list[tuple[int, str, str]]:
+    """Returns [(user_id, full_name, role)] for all non-excluded voters (jury+chairman+admin)."""
+    db = await get_db()
+    if excluded_ids:
+        placeholders = ','.join('?' * len(excluded_ids))
+        cursor = await db.execute(
+            f"SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman', 'admin') "
+            f"AND user_id NOT IN ({placeholders})",
+            excluded_ids,
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman', 'admin')"
+        )
+    return await cursor.fetchall()
+
+
+async def _start_session(
+    bot,
+    message: types.Message,
+    c_name: str,
+    minutes: int,
+    excluded_ids: list[int],
+    override_chairman_id: int | None = None,
+) -> None:
+    db = await get_db()
+
+    # Determine session chairman: use override if provided (session-scoped),
+    # otherwise read the current DB chairman (permanent role).
+    if override_chairman_id is not None:
+        chairman_id = override_chairman_id
+    else:
+        cursor = await db.execute("SELECT user_id FROM users WHERE role = 'chairman'")
+        chair_row = await cursor.fetchone()
+        chairman_id = chair_row[0] if chair_row else None
+
+    s_id = await _create_session(c_name, minutes, chairman_id)
+    if excluded_ids:
+        await add_session_exclusions(s_id, excluded_ids)
+
+    # Snapshot participating members. When override_chairman_id is set,
+    # mark that user as 'chairman' in the snapshot without touching the DB.
+    members = await _get_voter_details(excluded_ids)
+    if override_chairman_id is not None:
+        members = [
+            (uid, name, "chairman" if uid == override_chairman_id else role)
+            for uid, name, role in members
+        ]
+    await add_session_members(s_id, members)
+
+    voters = [uid for uid, _, _ in members]
+    if not voters:
+        await message.edit_text("Xatolik: Kengashda ishtirok etadigan hakamlar yo'q!")
+        return
+
+    await _broadcast_ballot(bot, voters, c_name, s_id, minutes)
+    await _notify_admin_session_started(message, c_name, minutes)
+
+    task = asyncio.create_task(_timer_task(bot, s_id, minutes * 60))
+    register_timer(s_id, task)
+
+    try:
+        await message.delete()
+    except Exception as e:
+        logger.debug("Could not delete session start message: %s", e)
 
 
 async def _broadcast_ballot(bot, voter_ids: list[int], c_name: str, s_id: int, minutes: int) -> None:
@@ -373,12 +604,12 @@ async def show_results_admin(message: types.Message, state: FSMContext) -> None:
     )
     session = await cursor.fetchone()
     if not session:
-        await send_admin_menu(message, "Sessiya topilmadi.")
+        await send_admin_menu(message, "Kengash topilmadi.")
         return
 
     s_id, c_name, is_active = session
     if not is_active:
-        await send_admin_menu(message, "Faol sessiya yo'q. Yangi sessiyani boshlang.")
+        await send_admin_menu(message, "Faol kengash yo'q. Yangi kengashni boshlang.")
         return
 
     rows, yes, no, total, voted = await get_detailed_results(s_id)
@@ -404,67 +635,220 @@ async def show_results_admin(message: types.Message, state: FSMContext) -> None:
     )
 
 
-# ── 7. SESSION HISTORY ─────────────────────────────────────────────────────────
+# ── 7. STATUS / TIME REMAINING (admin) ────────────────────────────────────────
 
-@router.message(Command("tarix"), RoleFilter([Role.ADMIN, Role.DEV]))
-async def session_history(message: types.Message, state: FSMContext) -> None:
+@router.message(Command("holat"), RoleFilter(Role.ADMIN))
+@router.message(F.text == "📍 Holat", RoleFilter(Role.ADMIN))
+async def check_time_admin(message: types.Message, state: FSMContext) -> None:
     await state.clear()
-    history = await get_session_history(limit=5)
-    if not history:
-        await message.answer("Hali yakunlangan sessiyalar yo'q.")
+    db = await get_db()
+    cursor = await db.execute("SELECT id FROM sessions WHERE is_active = 1")
+    row    = await cursor.fetchone()
+    if not row:
+        await send_admin_menu(message, "Hozirda faol kengash yo'q.")
         return
 
-    lines = []
-    for i, s in enumerate(history, 1):
-        safe_name = escape(s["candidate_name"])
-        total     = s["yes"] + s["no"]
-        yes_pct   = round(s["yes"] / total * 100) if total else 0
-        lines.append(
-            f"{i}. <b>{safe_name}</b>\n"
-            f"   ✅ {s['yes']} ({yes_pct}%)  ❌ {s['no']}"
-        )
+    remaining = await get_session_time_remaining(row[0])
+    if remaining is None:
+        await send_admin_menu(message, "Vaqt ma'lumoti mavjud emas.")
+        return
 
+    minutes, secs = divmod(remaining, 60)
     await message.answer(
-        "<b>📜 So'nggi sessiyalar tarixi</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        + "\n\n".join(lines),
+        f"⏳ <b>Kengash uchun qolgan vaqt:</b> {minutes} daqiqa {secs} soniya",
         parse_mode="HTML",
     )
 
 
-# ── 8. FSM STATE HANDLERS — registered last so menu buttons always take priority ─
+# ── 8. END SESSION EARLY ───────────────────────────────────────────────────────
 
-@router.message(EditNameState.waiting_for_full_name)
-async def edit_name_done(message: types.Message, state: FSMContext) -> None:
-    await handle_edit_name_done(message, state)
-
-
-@router.message(SessionStates.waiting_for_candidate)
-async def get_cand(message: types.Message, state: FSMContext) -> None:
-    if not message.text:
-        await message.answer(
-            "Iltimos, talabgor ismini matn shaklida kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
+@router.message(F.text == "🛑 Kengashni yakunlash", RoleFilter(Role.ADMIN))
+async def end_session_prompt(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT id, candidate_name FROM sessions WHERE is_active = 1"
+    )
+    row = await cursor.fetchone()
+    if not row:
+        await send_admin_menu(message, "Faol kengash topilmadi.")
         return
-    cand_name = message.text.strip()
-    if not (2 <= len(cand_name) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
+
+    s_id, c_name = row
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✅ Ha, yakunlash", callback_data=f"endsession_ok_{s_id}")
+    builder.button(text="❌ Bekor qilish",  callback_data="endsession_cancel")
+    builder.adjust(2)
+
+    await message.answer(
+        f"<b>Kengashni yakunlash</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"Talabgor: <b>{escape(c_name)}</b>\n\n"
+        f"Kengashni muddatidan oldin yakunlamoqchimisiz?",
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.regexp(r"^endsession_ok_\d+$"), RoleFilter(Role.ADMIN))
+async def end_session_execute(callback: types.CallbackQuery) -> None:
+    s_id = int(callback.data.split("_")[2])
+    cancel_timer(s_id)
+    await callback.answer("Kengash yakunlanmoqda...")
+    try:
+        await callback.message.delete()
+    except Exception as e:
+        logger.debug("Could not delete confirm message: %s", e)
+    await finalize_session(callback.bot, s_id)
+
+
+@router.callback_query(F.data == "endsession_cancel", RoleFilter(Role.ADMIN))
+async def end_session_cancel(callback: types.CallbackQuery) -> None:
+    await callback.answer("Bekor qilindi.")
+    try:
+        await callback.message.delete()
+    except Exception as e:
+        logger.debug("Could not delete confirm message: %s", e)
+
+
+# ── 9. SESSION HISTORY / ARCHIVE ──────────────────────────────────────────────
+
+@router.message(Command("tarix"), RoleFilter([Role.ADMIN, Role.DEV]))
+@router.message(F.text == "📜 Tarix", RoleFilter(Role.ADMIN))
+async def session_history(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
+    sessions = await get_all_past_sessions()
+    if not sessions:
+        await message.answer("Hali yakunlangan kengashlar yo'q.")
         return
-    await state.update_data(cand=cand_name)
 
     builder = InlineKeyboardBuilder()
-    for m in range(1, 6):
+    for s in sessions:
+        date_label = (
+            datetime.datetime.fromtimestamp(s["started_at"]).strftime("%d.%m.%Y")
+            if s["started_at"] else "—"
+        )
+        label = f"{escape(s['candidate_name'])} ({date_label})"
+        builder.button(text=label, callback_data=f"arch_view:{s['id']}")
+    builder.adjust(1)
+
+    await message.answer(
+        "<b>📜 Kengashlar arxivi</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Batafsil ma'lumot uchun kengashni tanlang:",
+        parse_mode="HTML",
+        reply_markup=builder.as_markup(),
+    )
+
+
+@router.callback_query(F.data.startswith("arch_view:"), RoleFilter([Role.ADMIN, Role.DEV]))
+async def archive_view(callback: types.CallbackQuery) -> None:
+    s_id = int(callback.data.split(":")[1])
+    data = await get_session_archive_detail(s_id)
+    if not data:
+        await callback.answer("Kengash topilmadi.", show_alert=True)
+        return
+
+    report = build_archive_report(data)
+    await callback.answer()
+    await callback.message.answer(report, parse_mode="HTML")
+
+
+# ── 8. FSM STATE HANDLERS — registered last so menu buttons always take priority ─
+
+@router.message(EditNameState.waiting_for_surname)
+async def edit_name_surname(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, familiyangizni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    surname = message.text.strip()
+    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
+        await message.answer(f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(surname=surname)
+    await message.answer("<b>Ismingizni kiriting:</b>" + CANCEL_HINT, parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(EditNameState.waiting_for_name)
+
+
+@router.message(EditNameState.waiting_for_name)
+async def edit_name_first(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, ismingizni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    first_name = message.text.strip()
+    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
+        await message.answer(f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(first_name=first_name)
+    await message.answer("<b>Otangizning ismini kiriting:</b>" + CANCEL_HINT, parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(EditNameState.waiting_for_patronymic)
+
+
+@router.message(EditNameState.waiting_for_patronymic)
+async def edit_name_done(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, otangizning ismini matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    patronymic = message.text.strip()
+    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
+        await message.answer(f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(patronymic=patronymic)
+    await finish_edit_name(message, state)
+
+
+@router.message(SessionStates.waiting_for_surname)
+async def cand_surname(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, familiyani matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    surname = message.text.strip()
+    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
+        await message.answer(f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(cand_surname=surname)
+    await message.answer("<b>Talabgorning ismini kiriting:</b>", parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(SessionStates.waiting_for_name)
+
+
+@router.message(SessionStates.waiting_for_name)
+async def cand_name(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, ismni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    first_name = message.text.strip()
+    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
+        await message.answer(f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(cand_name=first_name)
+    await message.answer("<b>Talabgorning otasining ismini kiriting:</b>", parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(SessionStates.waiting_for_patronymic)
+
+
+@router.message(SessionStates.waiting_for_patronymic)
+async def cand_patronymic(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, otasining ismini matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    patronymic = message.text.strip()
+    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
+        await message.answer(f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+
+    data = await state.get_data()
+    full_name = f"{data['cand_surname']} {data['cand_name']} {patronymic}"
+    await state.update_data(cand=full_name)
+
+    builder = InlineKeyboardBuilder()
+    for m in [5, 10, 15, 20, 30]:
         builder.button(text=f"{m} daqiqa", callback_data=f"settime_{m}")
     builder.adjust(5)
 
     await message.answer(
         "<b>Vaqtni tanlang</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Ovoz berish davomiyligini tanlang:" + CANCEL_HINT,
+        f"Talabgor: <b>{escape(full_name)}</b>\n\n"
+        "Ovoz berish davomiyligini tanlang:",
         reply_markup=builder.as_markup(),
         parse_mode="HTML",
     )

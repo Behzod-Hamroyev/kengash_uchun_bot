@@ -6,10 +6,11 @@ from aiogram import Router, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from constants import Role
-from database import get_db, save_vote, get_session_time_remaining
-from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter, get_cancel_keyboard, handle_edit_name_done
+from constants import Role, CANCEL_HINT
+from database import get_db, save_vote, get_session_time_remaining, MAX_NAME_LENGTH
+from utils import cancel_timer, finalize_session, RoleFilter, get_cancel_keyboard, finish_edit_name
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +18,9 @@ router = Router()
 
 
 class EditNameState(StatesGroup):
-    waiting_for_full_name = State()
+    waiting_for_surname    = State()
+    waiting_for_name       = State()
+    waiting_for_patronymic = State()
 
 
 # ── 1. VOTING HANDLER ─────────────────────────────────────────────────────────
@@ -34,8 +37,17 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
     # 1. Verify voter role.
     cursor = await db.execute("SELECT role FROM users WHERE user_id = ?", (uid,))
     voter  = await cursor.fetchone()
-    if not voter or voter[0] not in Role.JURY_LIKE:
+    if not voter or voter[0] not in {Role.JURY, Role.CHAIRMAN, Role.ADMIN}:
         await callback.answer("Sizda ovoz berish huquqi yo'q!", show_alert=True)
+        return
+
+    # 1b. Verify user is not excluded from this specific session.
+    cursor = await db.execute(
+        "SELECT 1 FROM session_exclusions WHERE session_id = ? AND user_id = ?",
+        (s_id, uid),
+    )
+    if await cursor.fetchone():
+        await callback.answer("Siz bu kengashda ishtirok etmayapsiz!", show_alert=True)
         return
 
     # 2. Ensure session is still active.
@@ -82,7 +94,7 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
 
     # 5. Auto-close if everyone has voted.
     cursor = await db.execute(
-        "SELECT COUNT(*) FROM users WHERE role IN ('jury', 'chairman')"
+        "SELECT COUNT(*) FROM session_members WHERE session_id = ?", (s_id,)
     )
     total_voters = (await cursor.fetchone())[0]
 
@@ -96,70 +108,33 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
         await finalize_session(callback.bot, s_id)
 
 
-# ── 2. EDIT NAME (entry) ──────────────────────────────────────────────────────
+# ── 2. EDIT NAME (inline — triggered from profile) ────────────────────────────
 
-@router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.JURY_LIKE))
-async def edit_name_start(message: types.Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "edit_name_inline", RoleFilter(Role.JURY_LIKE))
+async def edit_name_inline_cb(callback: types.CallbackQuery, state: FSMContext) -> None:
     await state.clear()
-    await message.answer(
+    await callback.answer()
+    await callback.message.answer(
         "<b>Ismni o'zgartirish</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "<b>Yangi to'liq ismingizni kiriting:</b>",
+        "<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
         parse_mode="HTML",
         reply_markup=get_cancel_keyboard(),
     )
-    await state.set_state(EditNameState.waiting_for_full_name)
+    await state.set_state(EditNameState.waiting_for_surname)
 
 
-# ── 3. VIEW RESULTS ───────────────────────────────────────────────────────────
+# ── 3. TIME / STATUS ──────────────────────────────────────────────────────────
 
-@router.message(F.text == "📊 Natijalar", RoleFilter([Role.CHAIRMAN, Role.JURY, Role.DEV]))
-@router.message(Command("natijalar"), RoleFilter([Role.CHAIRMAN, Role.JURY, Role.DEV]))
-async def show_results_jury(message: types.Message, state: FSMContext) -> None:
-    """Aggregate-only results for jury/chairman/dev. Admin detail view is in admin.py."""
-    await state.clear()
-    db = await get_db()
-    cursor = await db.execute(
-        "SELECT id, candidate_name, is_active FROM sessions ORDER BY id DESC LIMIT 1"
-    )
-    session = await cursor.fetchone()
-    if not session:
-        await message.answer("Hozircha sessiyalar yo'q.")
-        return
-
-    s_id, c_name, is_active = session
-    _, yes, no, total, voted = await get_detailed_results(s_id)
-
-    safe_name   = escape(c_name)
-    total_votes = yes + no
-    yes_pct     = round(yes / total_votes * 100) if total_votes else 0
-    no_pct      = round(no  / total_votes * 100) if total_votes else 0
-    not_voted   = total - voted
-    status_line = "⏳ Ovoz berish jarayonda" if is_active else "✅ Ovoz berish yakunlandi"
-
-    await message.answer(
-        f"<b>📊 Natijalar</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Holat: {status_line}\n"
-        f"Talabgor: <b>{safe_name}</b>\n\n"
-        f"Ovoz berganlar: <b>{voted}</b> / {total}\n"
-        f"Ovoz bermaganlar: <b>{not_voted}</b>\n\n"
-        f"✅ Roziman: <b>{yes}</b> ({yes_pct}%)\n"
-        f"❌ Qarshi:  <b>{no}</b> ({no_pct}%)",
-        parse_mode="HTML",
-    )
-
-
-# ── 4. TIME REMAINING ─────────────────────────────────────────────────────────
-
-@router.message(Command("vaqt"), RoleFilter([Role.CHAIRMAN, Role.JURY]))
+@router.message(Command("holat"), RoleFilter([Role.CHAIRMAN, Role.JURY]))
+@router.message(F.text == "📍 Holat", RoleFilter([Role.CHAIRMAN, Role.JURY]))
 async def check_time(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     db = await get_db()
     cursor = await db.execute("SELECT id FROM sessions WHERE is_active = 1")
     row    = await cursor.fetchone()
     if not row:
-        await message.answer("Hozirda faol sessiya yo'q.")
+        await message.answer("Hozirda faol kengash yo'q.")
         return
 
     remaining = await get_session_time_remaining(row[0])
@@ -192,18 +167,58 @@ async def show_profile(message: types.Message, state: FSMContext) -> None:
     role_label = Role.LABELS.get(role, role)
     safe_name  = escape(name)
 
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✏️ Ismni o'zgartirish", callback_data="edit_name_inline")
     await message.answer(
         f"<b>👤 Profil</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Ism: <b>{safe_name}</b>\n"
         f"Rol: <b>{role_label}</b>",
+        reply_markup=builder.as_markup(),
         parse_mode="HTML",
     )
 
 
 # ── 6. FSM STATE HANDLERS — registered last so menu buttons always take priority ─
 
-@router.message(EditNameState.waiting_for_full_name)
+@router.message(EditNameState.waiting_for_surname)
+async def edit_name_surname(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, familiyangizni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    surname = message.text.strip()
+    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
+        await message.answer(f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(surname=surname)
+    await message.answer("<b>Ismingizni kiriting:</b>" + CANCEL_HINT, parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(EditNameState.waiting_for_name)
+
+
+@router.message(EditNameState.waiting_for_name)
+async def edit_name_first(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, ismingizni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    first_name = message.text.strip()
+    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
+        await message.answer(f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(first_name=first_name)
+    await message.answer("<b>Otangizning ismini kiriting:</b>" + CANCEL_HINT, parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(EditNameState.waiting_for_patronymic)
+
+
+@router.message(EditNameState.waiting_for_patronymic)
 async def edit_name_done(message: types.Message, state: FSMContext) -> None:
-    await handle_edit_name_done(message, state)
+    if not message.text:
+        await message.answer("Iltimos, otangizning ismini matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    patronymic = message.text.strip()
+    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
+        await message.answer(f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(patronymic=patronymic)
+    await finish_edit_name(message, state)
+
 
