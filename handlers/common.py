@@ -94,16 +94,6 @@ async def cmd_start(message: types.Message, state: FSMContext) -> None:
     await state.set_state(RegStates.waiting_for_surname)
 
 
-# ── /cancel ────────────────────────────────────────────────────────────────────
-
-@router.message(Command("cancel"))
-async def cancel_handler(message: types.Message, state: FSMContext) -> None:
-    if await state.get_state() is None:
-        return
-    await state.clear()
-    await message.answer("Bekor qilindi. ✅")
-
-
 @router.message(F.text == "❌ Bekor qilish")
 async def cancel_via_button(message: types.Message, state: FSMContext) -> None:
     """Reply-keyboard 'Bekor qilish' button — clears any active FSM and restores the user's menu."""
@@ -141,7 +131,7 @@ async def help_handler(message: types.Message) -> None:
             "<b>📋 Kotib (Admin) buyruqlari</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "📨 <b>Hakam taklif havolasi</b> — yangi hakam uchun bir martalik havola\n"
-            "✏️ <b>Ismni o'zgartirish</b> — o'z F.I.SH.ni yangilash\n"
+            "👤 <b>Profilim</b> — o'z profilingizni ko'rish va ismni o'zgartirish\n"
             "👑 <b>Rais tayinlash</b> — hakamlar orasidan rais belgilash\n"
             "📋 <b>Hakamlar ro'yxati</b> — ro'yxatni ko'rish va o'chirish\n"
             "🗳 <b>Yangi sessiya</b> — ovoz berish sessiyasini boshlash\n"
@@ -150,7 +140,6 @@ async def help_handler(message: types.Message) -> None:
             "/start — Asosiy menyuga qaytish\n"
             "/tarix — So'nggi sessiyalar tarixi\n"
             "/help — Ushbu yordam\n"
-            "/cancel — Amalni bekor qilish\n"
         )
     elif role in Role.JURY_LIKE:
         text = (
