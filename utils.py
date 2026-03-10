@@ -127,6 +127,16 @@ async def finish_edit_name(message: types.Message, state: FSMContext) -> None:
 
 # ── Results helpers ────────────────────────────────────────────────────────────
 
+async def schedule_message_deletion(bot, chat_id: int, message_id: int, delay: int = 300) -> None:
+    """Delete a message after `delay` seconds (default 5 min). Runs as a background task."""
+    async def _delete():
+        await asyncio.sleep(delay)
+        try:
+            await bot.delete_message(chat_id, message_id)
+        except Exception:
+            pass  # Already deleted or bot lost permission — harmless.
+    asyncio.create_task(_delete())
+
 async def get_detailed_results(s_id: int) -> tuple:
     """Return (rows, yes, no, total, voted).
     rows: list of (full_name, choice|None) for every voter (jury+chairman+admin)."""

@@ -9,7 +9,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from constants import Role
 from database import get_db, remove_user, create_invite, INVITE_EXPIRY_HOURS
-from utils import RoleFilter
+from utils import RoleFilter, schedule_message_deletion
 
 logger = logging.getLogger(__name__)
 
@@ -28,15 +28,17 @@ async def admin_invite_link(message: types.Message) -> None:
     bot_info = await message.bot.get_me()
     link     = f"https://t.me/{bot_info.username}?start={token}"
 
-    await message.answer(
+    sent = await message.answer(
         f"<b>Admin qo'shish</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Havola: {link}\n\n"
         f"⏳ Muddati: <b>{INVITE_EXPIRY_HOURS} soat</b>\n"
         f"🔒 Bu havola bir martalik.\n"
-        f"Faqat bitta odam ro'yxatdan o'ta oladi.",
+        f"Faqat bitta odam ro'yxatdan o'ta oladi.\n"
+        f"🗑 Xabar 5 daqiqadan keyin o'chadi.",
         parse_mode="HTML",
     )
+    await schedule_message_deletion(message.bot, sent.chat.id, sent.message_id, delay=300)
 
 
 # ── 2. LIST ADMINS ─────────────────────────────────────────────────────────────

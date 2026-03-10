@@ -41,6 +41,15 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
         await callback.answer("Sizda ovoz berish huquqi yo'q!", show_alert=True)
         return
 
+    # 1b. Verify user is not excluded from this specific session.
+    cursor = await db.execute(
+        "SELECT 1 FROM session_exclusions WHERE session_id = ? AND user_id = ?",
+        (s_id, uid),
+    )
+    if await cursor.fetchone():
+        await callback.answer("Siz bu kengashda ishtirok etmayapsiz!", show_alert=True)
+        return
+
     # 2. Ensure session is still active.
     cursor = await db.execute("SELECT is_active FROM sessions WHERE id = ?", (s_id,))
     row    = await cursor.fetchone()
@@ -85,7 +94,7 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
 
     # 5. Auto-close if everyone has voted.
     cursor = await db.execute(
-        "SELECT COUNT(*) FROM users WHERE role IN ('jury', 'chairman')"
+        "SELECT COUNT(*) FROM session_members WHERE session_id = ?", (s_id,)
     )
     total_voters = (await cursor.fetchone())[0]
 

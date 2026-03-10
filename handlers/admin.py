@@ -22,7 +22,7 @@ from utils import (
     register_timer, cancel_timer,
     finalize_session, get_detailed_results,
     get_menu_keyboard, build_admin_keyboard, RoleFilter, get_cancel_keyboard,
-    finish_edit_name, build_archive_report,
+    finish_edit_name, build_archive_report, schedule_message_deletion,
 )
 
 logger = logging.getLogger(__name__)
@@ -43,9 +43,9 @@ class EditNameState(StatesGroup):
     waiting_for_patronymic = State()
 
 
-async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "HTML") -> None:
+async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "HTML") -> types.Message:
     kb = await build_admin_keyboard()
-    await message.answer(text, reply_markup=kb, parse_mode=parse_mode)
+    return await message.answer(text, reply_markup=kb, parse_mode=parse_mode)
 
 
 # ── 1. PROFILE + EDIT NAME ────────────────────────────────────────────────────
@@ -101,14 +101,17 @@ async def jury_link(message: types.Message, state: FSMContext) -> None:
     await create_invite(token, Role.JURY, message.from_user.id)
     bot_info = await message.bot.get_me()
     link     = f"https://t.me/{bot_info.username}?start={token}"
-    await send_admin_menu(
+    sent = await send_admin_menu(
         message,
         f"<b>Hakam taklif havolasi</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Havola: {link}\n\n"
         f"⏳ Muddati: <b>{INVITE_EXPIRY_HOURS} soat</b>\n"
-        f"🔒 Bu havola bir martalik.",
+        f"🔒 Bu havola bir martalik.\n"
+        f"🗑 Xabar 5 daqiqadan keyin o'chadi.",
     )
+    if sent:
+        await schedule_message_deletion(message.bot, sent.chat.id, sent.message_id, delay=300)
 
 
 # ── 3. APPOINT CHAIRMAN ────────────────────────────────────────────────────────
@@ -429,14 +432,16 @@ async def session_set_chair(callback: types.CallbackQuery, state: FSMContext) ->
         await state.clear()
         return
 
-    db = await get_db()
-    await db.execute("UPDATE users SET role = 'jury' WHERE role = 'chairman'")
-    await db.execute("UPDATE users SET role = 'chairman' WHERE user_id = ?", (new_chair_id,))
-    await db.commit()
+    # Do NOT modify the global users table — this is a session-scoped override only.
+    # _start_session will record the correct chairman in sessions.chairman_id
+    # and in the session_members snapshot without touching permanent roles.
 
     await state.clear()
     await callback.answer()
-    await _start_session(callback.bot, callback.message, c_name, minutes, excluded_ids)
+    await _start_session(
+        callback.bot, callback.message, c_name, minutes, excluded_ids,
+        override_chairman_id=new_chair_id,
+    )
 
 
 async def _create_session(c_name: str, minutes: int, chairman_id: int | None = None) -> int:
@@ -489,18 +494,31 @@ async def _start_session(
     c_name: str,
     minutes: int,
     excluded_ids: list[int],
+    override_chairman_id: int | None = None,
 ) -> None:
     db = await get_db()
-    cursor = await db.execute("SELECT user_id FROM users WHERE role = 'chairman'")
-    chair_row = await cursor.fetchone()
-    chairman_id = chair_row[0] if chair_row else None
+
+    # Determine session chairman: use override if provided (session-scoped),
+    # otherwise read the current DB chairman (permanent role).
+    if override_chairman_id is not None:
+        chairman_id = override_chairman_id
+    else:
+        cursor = await db.execute("SELECT user_id FROM users WHERE role = 'chairman'")
+        chair_row = await cursor.fetchone()
+        chairman_id = chair_row[0] if chair_row else None
 
     s_id = await _create_session(c_name, minutes, chairman_id)
     if excluded_ids:
         await add_session_exclusions(s_id, excluded_ids)
 
-    # Snapshot participating members for archive accuracy.
+    # Snapshot participating members. When override_chairman_id is set,
+    # mark that user as 'chairman' in the snapshot without touching the DB.
     members = await _get_voter_details(excluded_ids)
+    if override_chairman_id is not None:
+        members = [
+            (uid, name, "chairman" if uid == override_chairman_id else role)
+            for uid, name, role in members
+        ]
     await add_session_members(s_id, members)
 
     voters = [uid for uid, _, _ in members]

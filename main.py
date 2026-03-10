@@ -10,6 +10,7 @@ load_dotenv()
 
 from aiogram import Bot, Dispatcher
 from database import init_db, close_stale_sessions, cleanup_expired_invites, close_db
+from fsm_storage import SQLiteStorage
 
 # Now import handlers since ENV is already loaded
 from handlers import common, dev, admin, jury
@@ -65,7 +66,7 @@ if not TOKEN:
     raise ValueError("BOT_TOKEN not found in .env file!")
 
 bot = Bot(token=TOKEN)
-dp = Dispatcher()
+dp  = Dispatcher(storage=SQLiteStorage("fsm_state.db"))
 
 async def start_bot():
     try:
