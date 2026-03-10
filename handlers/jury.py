@@ -10,7 +10,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from constants import Role, CANCEL_HINT
 from database import get_db, save_vote, get_session_time_remaining, update_user_name, MAX_NAME_LENGTH
-from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter, get_cancel_keyboard, get_menu_keyboard, finish_edit_name
+from utils import cancel_timer, finalize_session, RoleFilter, get_cancel_keyboard, get_menu_keyboard, finish_edit_name
 
 logger = logging.getLogger(__name__)
 
@@ -115,48 +115,9 @@ async def edit_name_inline_cb(callback: types.CallbackQuery, state: FSMContext) 
     await state.set_state(EditNameState.waiting_for_surname)
 
 
-# ── 3. VIEW RESULTS ───────────────────────────────────────────────────────────
+# ── 3. TIME / STATUS ──────────────────────────────────────────────────────────
 
-@router.message(F.text == "📊 Natijalar", RoleFilter([Role.CHAIRMAN, Role.JURY, Role.DEV]))
-@router.message(Command("natijalar"), RoleFilter([Role.CHAIRMAN, Role.JURY, Role.DEV]))
-async def show_results_jury(message: types.Message, state: FSMContext) -> None:
-    """Aggregate-only results for jury/chairman/dev. Admin detail view is in admin.py."""
-    await state.clear()
-    db = await get_db()
-    cursor = await db.execute(
-        "SELECT id, candidate_name, is_active FROM sessions ORDER BY id DESC LIMIT 1"
-    )
-    session = await cursor.fetchone()
-    if not session:
-        await message.answer("Hozircha sessiyalar yo'q.")
-        return
-
-    s_id, c_name, is_active = session
-    _, yes, no, total, voted = await get_detailed_results(s_id)
-
-    safe_name   = escape(c_name)
-    total_votes = yes + no
-    yes_pct     = round(yes / total_votes * 100) if total_votes else 0
-    no_pct      = round(no  / total_votes * 100) if total_votes else 0
-    not_voted   = total - voted
-    status_line = "⏳ Ovoz berish jarayonda" if is_active else "✅ Ovoz berish yakunlandi"
-
-    await message.answer(
-        f"<b>📊 Natijalar</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Holat: {status_line}\n"
-        f"Talabgor: <b>{safe_name}</b>\n\n"
-        f"Ovoz berganlar: <b>{voted}</b> / {total}\n"
-        f"Ovoz bermaganlar: <b>{not_voted}</b>\n\n"
-        f"✅ Roziman: <b>{yes}</b> ({yes_pct}%)\n"
-        f"❌ Qarshi:  <b>{no}</b> ({no_pct}%)",
-        parse_mode="HTML",
-    )
-
-
-# ── 4. TIME REMAINING ─────────────────────────────────────────────────────────
-
-@router.message(Command("vaqt"), RoleFilter([Role.CHAIRMAN, Role.JURY]))
+@router.message(Command("holat"), F.text == "📍 Holat", RoleFilter([Role.CHAIRMAN, Role.JURY]))
 async def check_time(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     db = await get_db()
