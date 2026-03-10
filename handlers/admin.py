@@ -269,19 +269,19 @@ async def delete_jury_cancel(callback: types.CallbackQuery) -> None:
 
 # ── 5. START SESSION ───────────────────────────────────────────────────────────
 
-@router.message(F.text == "🗳 Yangi sessiya", RoleFilter(Role.ADMIN))
+@router.message(F.text == "🗳 Yangi kengash", RoleFilter(Role.ADMIN))
 async def new_vote(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     status = await get_admin_dashboard_status()
     if status["active_session"]:
-        await send_admin_menu(message, "Hozirda faol sessiya mavjud! Avval uni yakunlang.")
+        await send_admin_menu(message, "Hozirda faol kengash mavjud! Avval uni yakunlang.")
         return
     if not status["has_chairman"]:
         await send_admin_menu(message, "Xatolik: Rais tayinlanmagan!")
         return
 
     await message.answer(
-        "<b>Yangi sessiya</b>\n"
+        "<b>Yangi kengash</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "Talabgor (PhD nomzodi) F.I.SH. kiriting:" + CANCEL_HINT,
         parse_mode="HTML",
@@ -295,7 +295,7 @@ async def run_vote(callback: types.CallbackQuery, state: FSMContext) -> None:
     data    = await state.get_data()
     c_name  = data.get("cand")
     if not c_name:
-        await callback.answer("Sessiya ma'lumotlari topilmadi. Qaytadan boshlang.", show_alert=True)
+        await callback.answer("Kengash ma'lumotlari topilmadi. Qaytadan boshlang.", show_alert=True)
         await state.clear()
         return
 
@@ -404,12 +404,12 @@ async def show_results_admin(message: types.Message, state: FSMContext) -> None:
     )
     session = await cursor.fetchone()
     if not session:
-        await send_admin_menu(message, "Sessiya topilmadi.")
+        await send_admin_menu(message, "Kengash topilmadi.")
         return
 
     s_id, c_name, is_active = session
     if not is_active:
-        await send_admin_menu(message, "Faol sessiya yo'q. Yangi sessiyani boshlang.")
+        await send_admin_menu(message, "Faol kengash yo'q. Yangi kengashni boshlang.")
         return
 
     rows, yes, no, total, voted = await get_detailed_results(s_id)
@@ -442,7 +442,7 @@ async def session_history(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     history = await get_session_history(limit=5)
     if not history:
-        await message.answer("Hali yakunlangan sessiyalar yo'q.")
+        await message.answer("Hali yakunlangan kengashlar yo'q.")
         return
 
     lines = []
@@ -456,7 +456,7 @@ async def session_history(message: types.Message, state: FSMContext) -> None:
         )
 
     await message.answer(
-        "<b>📜 So'nggi sessiyalar tarixi</b>\n"
+        "<b>📜 So'nggi kengashlar tarixi</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         + "\n\n".join(lines),
         parse_mode="HTML",

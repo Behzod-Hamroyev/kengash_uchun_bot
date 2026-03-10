@@ -125,7 +125,7 @@ async def help_handler(message: types.Message) -> None:
             "➕ <b>Admin qo'shish</b> — yangi admin uchun havola yaratish\n\n"
             "<b>Buyruqlar:</b>\n"
             "/start — Asosiy menyuga qaytish\n"
-            "/tarix — So'nggi sessiyalar tarixi\n"
+            "/tarix — So'nggi kengashlar tarixi\n"
             "/help — Ushbu yordam\n"
         )
     elif role == Role.ADMIN:
@@ -136,11 +136,11 @@ async def help_handler(message: types.Message) -> None:
             "👤 <b>Profilim</b> — o'z profilingizni ko'rish va ismni o'zgartirish\n"
             "👑 <b>Rais tayinlash</b> — hakamlar orasidan rais belgilash\n"
             "📋 <b>Hakamlar ro'yxati</b> — ro'yxatni ko'rish va o'chirish\n"
-            "🗳 <b>Yangi sessiya</b> — ovoz berish sessiyasini boshlash\n"
-            "📊 <b>Natijalar</b> — faol sessiya natijalarini ko'rish\n\n"
+            "🗳 <b>Yangi kengash</b> — ovoz berish kengashini boshlash\n"
+            "📊 <b>Natijalar</b> — faol kengash natijalarini ko'rish\n\n"
             "<b>Buyruqlar:</b>\n"
             "/start — Asosiy menyuga qaytish\n"
-            "/tarix — So'nggi sessiyalar tarixi\n"
+            "/tarix — So'nggi kengashlar tarixi\n"
             "/help — Ushbu yordam\n"
         )
     elif role in Role.JURY_LIKE:
