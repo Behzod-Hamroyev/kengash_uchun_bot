@@ -6,6 +6,7 @@ from aiogram import Router, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from constants import Role, CANCEL_HINT
 from database import get_db, save_vote, get_session_time_remaining, update_user_name, MAX_NAME_LENGTH
@@ -98,12 +99,13 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
         await finalize_session(callback.bot, s_id)
 
 
-# ── 2. EDIT NAME ──────────────────────────────────────────────────────────────
+# ── 2. EDIT NAME (inline — triggered from profile) ────────────────────────────
 
-@router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.JURY_LIKE))
-async def edit_name_start(message: types.Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "edit_name_inline", RoleFilter(Role.JURY_LIKE))
+async def edit_name_inline_cb(callback: types.CallbackQuery, state: FSMContext) -> None:
     await state.clear()
-    await message.answer(
+    await callback.answer()
+    await callback.message.answer(
         "<b>Ismni o'zgartirish</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
@@ -194,11 +196,14 @@ async def show_profile(message: types.Message, state: FSMContext) -> None:
     role_label = Role.LABELS.get(role, role)
     safe_name  = escape(name)
 
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✏️ Ismni o'zgartirish", callback_data="edit_name_inline")
     await message.answer(
         f"<b>👤 Profil</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Ism: <b>{safe_name}</b>\n"
         f"Rol: <b>{role_label}</b>",
+        reply_markup=builder.as_markup(),
         parse_mode="HTML",
     )
 
