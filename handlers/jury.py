@@ -37,7 +37,7 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
     # 1. Verify voter role.
     cursor = await db.execute("SELECT role FROM users WHERE user_id = ?", (uid,))
     voter  = await cursor.fetchone()
-    if not voter or voter[0] not in Role.JURY_LIKE:
+    if not voter or voter[0] not in {Role.JURY, Role.CHAIRMAN, Role.ADMIN}:
         await callback.answer("Sizda ovoz berish huquqi yo'q!", show_alert=True)
         return
 

@@ -455,30 +455,30 @@ async def _get_voter_ids(excluded_ids: list[int] | None = None) -> list[int]:
     if excluded_ids:
         placeholders = ','.join('?' * len(excluded_ids))
         cursor = await db.execute(
-            f"SELECT user_id FROM users WHERE role IN ('jury', 'chairman') "
+            f"SELECT user_id FROM users WHERE role IN ('jury', 'chairman', 'admin') "
             f"AND user_id NOT IN ({placeholders})",
             excluded_ids,
         )
     else:
         cursor = await db.execute(
-            "SELECT user_id FROM users WHERE role IN ('jury', 'chairman')"
+            "SELECT user_id FROM users WHERE role IN ('jury', 'chairman', 'admin')"
         )
     return [r[0] for r in await cursor.fetchall()]
 
 
 async def _get_voter_details(excluded_ids: list[int] | None = None) -> list[tuple[int, str, str]]:
-    """Returns [(user_id, full_name, role)] for all non-excluded jury+chairman members."""
+    """Returns [(user_id, full_name, role)] for all non-excluded voters (jury+chairman+admin)."""
     db = await get_db()
     if excluded_ids:
         placeholders = ','.join('?' * len(excluded_ids))
         cursor = await db.execute(
-            f"SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman') "
+            f"SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman', 'admin') "
             f"AND user_id NOT IN ({placeholders})",
             excluded_ids,
         )
     else:
         cursor = await db.execute(
-            "SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman')"
+            "SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman', 'admin')"
         )
     return await cursor.fetchall()
 

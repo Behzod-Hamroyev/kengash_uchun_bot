@@ -129,13 +129,13 @@ async def finish_edit_name(message: types.Message, state: FSMContext) -> None:
 
 async def get_detailed_results(s_id: int) -> tuple:
     """Return (rows, yes, no, total, voted).
-    rows: list of (full_name, choice|None) for every jury+chairman member."""
+    rows: list of (full_name, choice|None) for every voter (jury+chairman+admin)."""
     db = await get_db()
     cursor = await db.execute(
         """
         SELECT u.full_name, v.choice FROM users u
         LEFT JOIN votes v ON u.user_id = v.user_id AND v.session_id = ?
-        WHERE u.role IN ('jury', 'chairman')
+        WHERE u.role IN ('jury', 'chairman', 'admin')
         AND u.user_id NOT IN (
             SELECT user_id FROM session_exclusions WHERE session_id = ?
         )
