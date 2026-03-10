@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import logging
+import time
 from html import escape
 
 import aiosqlite
@@ -106,8 +107,32 @@ def get_cancel_keyboard() -> ReplyKeyboardMarkup:
 
 async def finish_edit_name(message: types.Message, state: FSMContext) -> None:
     """Called after the 3rd FSM step (patronymic) to save the name and restore the menu."""
-    data      = await state.get_data()
-    full_name = f"{data['surname']} {data['first_name']} {data['patronymic']}"
+    data = await state.get_data()
+
+    # Safely extract name parts from FSM data to avoid KeyError if state is incomplete/corrupted.
+    surname    = data.get("surname")
+    first_name = data.get("first_name")
+    patronymic = data.get("patronymic")
+
+    if not (surname and first_name and patronymic):
+        # Incomplete name data – clear state, restore menu, and ask user to try again.
+        logger.warning("finish_edit_name called with incomplete FSM data: %r", data)
+        await state.clear()
+
+        role = await get_user_role(message.from_user.id)
+        if role == Role.ADMIN:
+            kb = await build_admin_keyboard()
+        else:
+            kb = get_menu_keyboard(role or Role.JURY)
+
+        await message.answer(
+            "Kechirasiz, ismni o'zgartirish jarayonidagi ma'lumotlar topilmadi. "
+            "Iltimos, ismni o'zgartirishni qaytadan boshlang.",
+            reply_markup=kb,
+        )
+        return
+
+    full_name = f"{surname} {first_name} {patronymic}"
     await update_user_name(message.from_user.id, full_name)
     await state.clear()
 
@@ -133,8 +158,14 @@ async def schedule_message_deletion(bot, chat_id: int, message_id: int, delay: i
         await asyncio.sleep(delay)
         try:
             await bot.delete_message(chat_id, message_id)
-        except Exception:
-            pass  # Already deleted or bot lost permission — harmless.
+        except Exception as e:
+            logger.debug(
+                "Failed to delete message %s in chat %s after %s seconds: %r",
+                message_id,
+                chat_id,
+                delay,
+                e,
+            )
     asyncio.create_task(_delete())
 
 async def get_detailed_results(s_id: int) -> tuple:
@@ -183,7 +214,7 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
     c_name, started_at = row
 
     # Only the first caller (timer vs last-vote race) proceeds.
-    ended_at = int(__import__("time").time())
+    ended_at = int(time.time())
     cursor = await db.execute(
         "UPDATE sessions SET is_active = 0, ended_at = ? WHERE id = ? AND is_active = 1",
         (ended_at, s_id),
@@ -212,22 +243,34 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
     )
     admin_kb = await build_admin_keyboard()
 
-    cursor = await db.execute(
-        "SELECT user_id, role FROM users WHERE role IN ('admin', 'chairman')"
-    )
-    staff = await cursor.fetchall()
-    for uid, role in staff:
-        await _send_report(bot, uid, role, admin_report, chair_report, admin_kb)
+    # Notify all admins globally.
+    cursor = await db.execute("SELECT user_id FROM users WHERE role = 'admin'")
+    admins = await cursor.fetchall()
+    for (uid,) in admins:
+        await _send_report(bot, uid, Role.ADMIN, admin_report, chair_report, admin_kb)
 
-    # Notify each jury member with their personal vote outcome.
+    # Notify only the session-specific chairman (from session_members snapshot).
     cursor = await db.execute(
-        """SELECT u.user_id, v.choice FROM users u
-           LEFT JOIN votes v ON u.user_id = v.user_id AND v.session_id = ?
-           WHERE u.role = 'jury'
-           AND u.user_id NOT IN (
-               SELECT user_id FROM session_exclusions WHERE session_id = ?
-           )""",
-        (s_id, s_id),
+        "SELECT user_id FROM session_members WHERE session_id = ? AND role = 'chairman'",
+        (s_id,),
+    )
+    chair_uid_row = await cursor.fetchone()
+    if chair_uid_row:
+        await _send_report(bot, chair_uid_row[0], Role.CHAIRMAN, admin_report, chair_report, admin_kb)
+
+    # Notify each jury member (from session_members snapshot) with their personal vote outcome.
+    # Three s_id bindings: one for the LEFT JOIN on votes, one for sm.session_id, one for the exclusion subquery.
+    cursor = await db.execute(
+        """SELECT sm.user_id, v.choice
+           FROM session_members sm
+           LEFT JOIN votes v
+               ON sm.user_id = v.user_id AND v.session_id = ?
+           WHERE sm.session_id = ?
+             AND sm.role = 'jury'
+             AND sm.user_id NOT IN (
+                 SELECT user_id FROM session_exclusions WHERE session_id = ?
+             )""",
+        (s_id, s_id, s_id),
     )
     for uid, choice in await cursor.fetchall():
         await _send_jury_notification(bot, uid, c_name, choice)
