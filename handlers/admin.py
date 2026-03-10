@@ -28,8 +28,10 @@ router = Router()
 
 
 class SessionStates(StatesGroup):
-    waiting_for_candidate = State()
-    waiting_for_time      = State()
+    waiting_for_surname    = State()
+    waiting_for_name       = State()
+    waiting_for_patronymic = State()
+    waiting_for_time       = State()
 
 
 class EditNameState(StatesGroup):
@@ -284,10 +286,11 @@ async def new_vote(message: types.Message, state: FSMContext) -> None:
     await message.answer(
         "<b>Yangi kengash</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Talabgor (PhD nomzodi) F.I.SH. kiriting:" + CANCEL_HINT,
+        "<b>Talabgorning familiyasini kiriting:</b>",
         parse_mode="HTML",
+        reply_markup=get_cancel_keyboard(),
     )
-    await state.set_state(SessionStates.waiting_for_candidate)
+    await state.set_state(SessionStates.waiting_for_surname)
 
 
 @router.callback_query(F.data.startswith("settime_"), RoleFilter(Role.ADMIN))
@@ -584,22 +587,47 @@ async def edit_name_done(message: types.Message, state: FSMContext) -> None:
     await finish_edit_name(message, state)
 
 
-@router.message(SessionStates.waiting_for_candidate)
-async def get_cand(message: types.Message, state: FSMContext) -> None:
+@router.message(SessionStates.waiting_for_surname)
+async def cand_surname(message: types.Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer(
-            "Iltimos, talabgor ismini matn shaklida kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
+        await message.answer("Iltimos, familiyani matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
         return
-    cand_name = message.text.strip()
-    if not (2 <= len(cand_name) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:" + CANCEL_HINT,
-            parse_mode="HTML",
-        )
+    surname = message.text.strip()
+    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
+        await message.answer(f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
         return
-    await state.update_data(cand=cand_name)
+    await state.update_data(cand_surname=surname)
+    await message.answer("<b>Talabgorning ismini kiriting:</b>", parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(SessionStates.waiting_for_name)
+
+
+@router.message(SessionStates.waiting_for_name)
+async def cand_name(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, ismni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    first_name = message.text.strip()
+    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
+        await message.answer(f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(cand_name=first_name)
+    await message.answer("<b>Talabgorning otasining ismini kiriting:</b>", parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(SessionStates.waiting_for_patronymic)
+
+
+@router.message(SessionStates.waiting_for_patronymic)
+async def cand_patronymic(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, otasining ismini matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    patronymic = message.text.strip()
+    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
+        await message.answer(f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+
+    data = await state.get_data()
+    full_name = f"{data['cand_surname']} {data['cand_name']} {patronymic}"
+    await state.update_data(cand=full_name)
 
     builder = InlineKeyboardBuilder()
     for m in [5, 10, 15, 20, 30]:
@@ -609,7 +637,8 @@ async def get_cand(message: types.Message, state: FSMContext) -> None:
     await message.answer(
         "<b>Vaqtni tanlang</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Ovoz berish davomiyligini tanlang:" + CANCEL_HINT,
+        f"Talabgor: <b>{escape(full_name)}</b>\n\n"
+        "Ovoz berish davomiyligini tanlang:",
         reply_markup=builder.as_markup(),
         parse_mode="HTML",
     )
