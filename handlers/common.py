@@ -110,7 +110,8 @@ async def cancel_via_button(message: types.Message, state: FSMContext) -> None:
 
 # ── /help ──────────────────────────────────────────────────────────────────────
 
-@router.message(Command("help"))
+@router.message(Command("help"), Command("yordam"))
+@router.message(F.text == "📋 Yordam")
 async def help_handler(message: types.Message) -> None:
     uid  = message.from_user.id
     role = await get_user_role(uid)
@@ -145,12 +146,12 @@ async def help_handler(message: types.Message) -> None:
         text = (
             "<b>⚖️ Hakam buyruqlari</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "📊 <b>Natijalar</b> — joriy yoki oxirgi sessiya natijasi\n"
-            "👤 <b>Profilim</b> — o'z profilingizni ko'rish\n\n"
+            "📍 <b>Holat</b> — ovoz berish uchun qolgan vaqt\n"
+            "👤 <b>Profilim</b> — o'z profilingizni ko'rish va ismni o'zgartirish\n\n"
             "<b>Buyruqlar:</b>\n"
             "/start — Asosiy menyuga qaytish\n"
-            "/vaqt — Ovoz berish uchun qolgan vaqt\n"
-            "/help — Ushbu yordam\n"
+            "/holat — Ovoz berish uchun qolgan vaqt\n"
+            "/yordam — Ushbu yordam\n"
         )
     else:
         text = (

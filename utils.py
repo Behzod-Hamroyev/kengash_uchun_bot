@@ -74,7 +74,8 @@ def get_menu_keyboard(
                 builder.button(text="🗳 Yangi sessiya")
 
     elif role in Role.JURY_LIKE:
-        builder.button(text="📊 Natijalar")
+        builder.button(text="📍 Holat")
+        builder.button(text="📋 Yordam")
         builder.button(text="👤 Profilim")
 
     builder.adjust(2)
