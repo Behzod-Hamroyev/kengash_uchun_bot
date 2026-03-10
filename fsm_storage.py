@@ -2,12 +2,14 @@
 Minimal SQLite-backed FSM storage for aiogram 3.
 Survives bot restarts — state and data are persisted to a separate DB file.
 """
+import asyncio
 import json
 import logging
 from collections.abc import Mapping
 from typing import Any
 
 import aiosqlite
+from aiogram.fsm.state import State
 from aiogram.fsm.storage.base import BaseStorage, StorageKey
 
 logger = logging.getLogger(__name__)
@@ -17,19 +19,21 @@ class SQLiteStorage(BaseStorage):
     def __init__(self, db_path: str) -> None:
         self._db_path = db_path
         self._db: aiosqlite.Connection | None = None
+        self._lock = asyncio.Lock()
 
     async def _get_db(self) -> aiosqlite.Connection:
-        if self._db is None:
-            self._db = await aiosqlite.connect(self._db_path)
-            await self._db.execute("""
-                CREATE TABLE IF NOT EXISTS fsm (
-                    key   TEXT PRIMARY KEY,
-                    state TEXT,
-                    data  TEXT NOT NULL DEFAULT '{}'
-                )
-            """)
-            await self._db.commit()
-            logger.debug("SQLiteStorage: opened %s", self._db_path)
+        async with self._lock:
+            if self._db is None:
+                self._db = await aiosqlite.connect(self._db_path)
+                await self._db.execute("""
+                    CREATE TABLE IF NOT EXISTS fsm (
+                        key   TEXT PRIMARY KEY,
+                        state TEXT,
+                        data  TEXT NOT NULL DEFAULT '{}'
+                    )
+                """)
+                await self._db.commit()
+                logger.debug("SQLiteStorage: opened %s", self._db_path)
         return self._db
 
     @staticmethod
@@ -40,7 +44,7 @@ class SQLiteStorage(BaseStorage):
         db = await self._get_db()
         k = self._key(key)
         # aiogram may pass a State object; convert to its string form for storage.
-        if hasattr(state, "state"):
+        if isinstance(state, State):
             state = state.state
         await db.execute(
             "INSERT INTO fsm (key, state) VALUES (?, ?) "
@@ -72,7 +76,8 @@ class SQLiteStorage(BaseStorage):
         return json.loads(row[0]) if row and row[0] else {}
 
     async def close(self) -> None:
-        if self._db is not None:
-            await self._db.close()
-            self._db = None
-            logger.debug("SQLiteStorage: closed")
+        async with self._lock:
+            if self._db is not None:
+                await self._db.close()
+                self._db = None
+                logger.debug("SQLiteStorage: closed")
