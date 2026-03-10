@@ -125,7 +125,7 @@ async def check_time(message: types.Message, state: FSMContext) -> None:
     cursor = await db.execute("SELECT id FROM sessions WHERE is_active = 1")
     row    = await cursor.fetchone()
     if not row:
-        await message.answer("Hozirda faol sessiya yo'q.")
+        await message.answer("Hozirda faol kengash yo'q.")
         return
 
     remaining = await get_session_time_remaining(row[0])

@@ -71,7 +71,7 @@ def get_menu_keyboard(
                 builder.button(text="👑 Rais tayinlash")
                 builder.button(text="📋 Hakamlar ro'yxati")
             if has_chairman:
-                builder.button(text="🗳 Yangi sessiya")
+                builder.button(text="🗳 Yangi kengash")
 
     elif role in Role.JURY_LIKE:
         builder.button(text="📍 Holat")
@@ -214,7 +214,7 @@ def _build_final_reports(
         detail_lines.append(f"  {i}. {escape(name)} — {status}")
 
     header = (
-        f"<b>Sessiya yakunlandi ✅</b>\n"
+        f"<b>Kengash yakunlandi ✅</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Talabgor: <b>{safe_name}</b>\n\n"
         f"Ovoz berganlar: <b>{voted}</b> / {total}\n"
@@ -248,7 +248,7 @@ async def _send_report(
             try:
                 await bot.send_message(
                     uid,
-                    "Sessiya yakunlandi, lekin hisobot yuborishda xatolik yuz berdi.",
+                    "Kengash yakunlandi, lekin hisobot yuborishda xatolik yuz berdi.",
                     reply_markup=admin_kb,
                 )
             except Exception as e2:
