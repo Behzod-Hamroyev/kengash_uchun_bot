@@ -14,7 +14,7 @@ from constants import Role, CANCEL_HINT
 from database import (
     get_db, remove_user, get_admin_dashboard_status,
     create_invite, get_session_history, get_session_time_remaining,
-    MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
+    add_session_exclusions, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
 )
 from utils import (
     register_timer, cancel_timer,
@@ -28,10 +28,11 @@ router = Router()
 
 
 class SessionStates(StatesGroup):
-    waiting_for_surname    = State()
-    waiting_for_name       = State()
-    waiting_for_patronymic = State()
-    waiting_for_time       = State()
+    waiting_for_surname      = State()
+    waiting_for_name         = State()
+    waiting_for_patronymic   = State()
+    waiting_for_time         = State()
+    waiting_for_confirmation = State()
 
 
 class EditNameState(StatesGroup):
@@ -303,24 +304,137 @@ async def run_vote(callback: types.CallbackQuery, state: FSMContext) -> None:
         await state.clear()
         return
 
-    await state.clear()
+    await state.update_data(minutes=minutes, excluded_ids=[])
+    await state.set_state(SessionStates.waiting_for_confirmation)
 
-    s_id   = await _create_session(c_name, minutes)
-    voters = await _get_voter_ids()
-    if not voters:
-        await callback.message.edit_text("Xatolik: Hakamlar yo'q!")
+    kb = await _build_absentee_keyboard([])
+    try:
+        await callback.message.edit_text(
+            f"<b>Ishtirok etmaydigan a'zolar</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Talabgor: <b>{escape(c_name)}</b>\n"
+            f"Vaqt: <b>{minutes} daqiqa</b>\n\n"
+            f"Kengashda <b>ishtirok etmaydigan</b> a'zolarni belgilang:\n"
+            f"✅ ishtirok etadi  •  ❌ ishtirok etmaydi",
+            reply_markup=kb,
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.debug("Could not edit to absentee picker: %s", e)
+    await callback.answer()
+
+
+async def _build_absentee_keyboard(excluded_ids: list[int]) -> types.InlineKeyboardMarkup:
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman')"
+    )
+    members = await cursor.fetchall()
+    excluded_set = set(excluded_ids)
+    builder = InlineKeyboardBuilder()
+    for uid, name, role in members:
+        badge = " 👑" if role == Role.CHAIRMAN else ""
+        prefix = "❌" if uid in excluded_set else "✅"
+        builder.button(text=f"{prefix} {name}{badge}", callback_data=f"absent_toggle_{uid}")
+    builder.button(text="🚀 Kengashni boshlash", callback_data="session_start")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+@router.callback_query(F.data.startswith("absent_toggle_"), RoleFilter(Role.ADMIN))
+async def toggle_absentee(callback: types.CallbackQuery, state: FSMContext) -> None:
+    uid  = int(callback.data.split("_")[2])
+    data = await state.get_data()
+    excluded = set(data.get("excluded_ids", []))
+    if uid in excluded:
+        excluded.discard(uid)
+    else:
+        excluded.add(uid)
+    await state.update_data(excluded_ids=list(excluded))
+    kb = await _build_absentee_keyboard(list(excluded))
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception as e:
+        logger.debug("Could not update absentee keyboard: %s", e)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "session_start", RoleFilter(Role.ADMIN))
+async def session_start_cb(callback: types.CallbackQuery, state: FSMContext) -> None:
+    data         = await state.get_data()
+    c_name       = data.get("cand")
+    minutes      = data.get("minutes")
+    excluded_ids = list(data.get("excluded_ids", []))
+
+    if not c_name or not minutes:
+        await callback.answer("Xatolik: ma'lumotlar topilmadi. Qaytadan boshlang.", show_alert=True)
+        await state.clear()
         return
 
-    await _broadcast_ballot(callback.bot, voters, c_name, s_id, minutes)
-    await _notify_admin_session_started(callback.message, c_name, minutes)
+    # If chairman is excluded, ask admin to pick a new one first.
+    db = await get_db()
+    cursor = await db.execute("SELECT user_id FROM users WHERE role = 'chairman'")
+    chair_row = await cursor.fetchone()
 
-    task = asyncio.create_task(_timer_task(callback.bot, s_id, minutes * 60))
-    register_timer(s_id, task)
+    if chair_row and chair_row[0] in excluded_ids:
+        if excluded_ids:
+            placeholders = ','.join('?' * len(excluded_ids))
+            cursor = await db.execute(
+                f"SELECT user_id, full_name FROM users "
+                f"WHERE role IN ('jury', 'chairman') AND user_id NOT IN ({placeholders})",
+                excluded_ids,
+            )
+        available = await cursor.fetchall()
+        if not available:
+            await callback.answer(
+                "Barcha a'zolar ishtirok etmaydi! Kamida bitta a'zo kerak.",
+                show_alert=True,
+            )
+            return
 
-    try:
-        await callback.message.delete()
-    except Exception as e:
-        logger.debug("Could not delete time-selector message: %s", e)
+        builder = InlineKeyboardBuilder()
+        for uid, name in available:
+            builder.button(text=name, callback_data=f"session_chair_{uid}")
+        builder.adjust(1)
+        try:
+            await callback.message.edit_text(
+                "<b>⚠️ Rais ishtirok etmaydi!</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "Kengash uchun yangi rais tanlang:",
+                reply_markup=builder.as_markup(),
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            logger.debug("Could not edit for chair selection: %s", e)
+        await callback.answer()
+        return
+
+    await state.clear()
+    await callback.answer()
+    await _start_session(callback.bot, callback.message, c_name, minutes, excluded_ids)
+
+
+@router.callback_query(F.data.startswith("session_chair_"), RoleFilter(Role.ADMIN))
+async def session_set_chair(callback: types.CallbackQuery, state: FSMContext) -> None:
+    new_chair_id = int(callback.data.split("_")[2])
+    data         = await state.get_data()
+    c_name       = data.get("cand")
+    minutes      = data.get("minutes")
+    excluded_ids = list(data.get("excluded_ids", []))
+
+    if not c_name or not minutes:
+        await callback.answer("Xatolik: ma'lumotlar topilmadi.", show_alert=True)
+        await state.clear()
+        return
+
+    db = await get_db()
+    await db.execute("UPDATE users SET role = 'jury' WHERE role = 'chairman'")
+    await db.execute("UPDATE users SET role = 'chairman' WHERE user_id = ?", (new_chair_id,))
+    await db.commit()
+
+    await state.clear()
+    await callback.answer()
+    await _start_session(callback.bot, callback.message, c_name, minutes, excluded_ids)
 
 
 async def _create_session(c_name: str, minutes: int) -> int:
@@ -334,12 +448,48 @@ async def _create_session(c_name: str, minutes: int) -> int:
     return cursor.lastrowid
 
 
-async def _get_voter_ids() -> list[int]:
+async def _get_voter_ids(excluded_ids: list[int] | None = None) -> list[int]:
     db = await get_db()
-    cursor = await db.execute(
-        "SELECT user_id FROM users WHERE role IN ('jury', 'chairman')"
-    )
+    if excluded_ids:
+        placeholders = ','.join('?' * len(excluded_ids))
+        cursor = await db.execute(
+            f"SELECT user_id FROM users WHERE role IN ('jury', 'chairman') "
+            f"AND user_id NOT IN ({placeholders})",
+            excluded_ids,
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT user_id FROM users WHERE role IN ('jury', 'chairman')"
+        )
     return [r[0] for r in await cursor.fetchall()]
+
+
+async def _start_session(
+    bot,
+    message: types.Message,
+    c_name: str,
+    minutes: int,
+    excluded_ids: list[int],
+) -> None:
+    s_id = await _create_session(c_name, minutes)
+    if excluded_ids:
+        await add_session_exclusions(s_id, excluded_ids)
+
+    voters = await _get_voter_ids(excluded_ids)
+    if not voters:
+        await message.edit_text("Xatolik: Kengashda ishtirok etadigan hakamlar yo'q!")
+        return
+
+    await _broadcast_ballot(bot, voters, c_name, s_id, minutes)
+    await _notify_admin_session_started(message, c_name, minutes)
+
+    task = asyncio.create_task(_timer_task(bot, s_id, minutes * 60))
+    register_timer(s_id, task)
+
+    try:
+        await message.delete()
+    except Exception as e:
+        logger.debug("Could not delete session start message: %s", e)
 
 
 async def _broadcast_ballot(bot, voter_ids: list[int], c_name: str, s_id: int, minutes: int) -> None:

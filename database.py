@@ -73,6 +73,13 @@ async def init_db() -> None:
             expires_at INTEGER
         )
     """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS session_exclusions (
+            session_id INTEGER NOT NULL,
+            user_id    INTEGER NOT NULL,
+            PRIMARY KEY (session_id, user_id)
+        )
+    """)
     await _run_migrations(db)
     await db.commit()
 
@@ -228,6 +235,18 @@ async def claim_invite(token: str, user_id: int) -> str | None:
     cursor = await db.execute("SELECT role FROM invites WHERE token = ?", (token,))
     row = await cursor.fetchone()
     return row[0] if row else None
+
+
+async def add_session_exclusions(session_id: int, user_ids: list[int]) -> None:
+    """Record which members are excluded from a specific session."""
+    if not user_ids:
+        return
+    db = await get_db()
+    await db.executemany(
+        "INSERT OR IGNORE INTO session_exclusions (session_id, user_id) VALUES (?, ?)",
+        [(session_id, uid) for uid in user_ids],
+    )
+    await db.commit()
 
 
 # ── Session helpers ────────────────────────────────────────────────────────────
