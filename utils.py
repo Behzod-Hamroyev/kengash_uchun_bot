@@ -66,7 +66,7 @@ def get_menu_keyboard(
             builder.button(text="📊 Natijalar")
         else:
             builder.button(text="📨 Hakam taklif havolasi")
-            builder.button(text="✏️ Ismni o'zgartirish")
+            builder.button(text="👤 Profilim")
             if jury_count > 0:
                 builder.button(text="👑 Rais tayinlash")
                 builder.button(text="📋 Hakamlar ro'yxati")
@@ -74,7 +74,6 @@ def get_menu_keyboard(
                 builder.button(text="🗳 Yangi sessiya")
 
     elif role in Role.JURY_LIKE:
-        builder.button(text="✏️ Ismni o'zgartirish")
         builder.button(text="📊 Natijalar")
         builder.button(text="👤 Profilim")
 

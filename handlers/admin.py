@@ -42,12 +42,41 @@ async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "
     await message.answer(text, reply_markup=kb, parse_mode=parse_mode)
 
 
-# ── 1. EDIT NAME ──────────────────────────────────────────────────────────────
+# ── 1. PROFILE + EDIT NAME ────────────────────────────────────────────────────
 
-@router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.ADMIN))
-async def edit_name_start(message: types.Message, state: FSMContext) -> None:
+@router.message(F.text == "👤 Profilim", RoleFilter(Role.ADMIN))
+async def show_profile_admin(message: types.Message, state: FSMContext) -> None:
     await state.clear()
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT full_name, role FROM users WHERE user_id = ?", (message.from_user.id,)
+    )
+    row = await cursor.fetchone()
+    if not row:
+        await message.answer("Siz tizimda ro'yxatdan o'tmagansiz.")
+        return
+
+    name, role = row
+    role_label = Role.LABELS.get(role, role)
+    safe_name  = escape(name)
+
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✏️ Ismni o'zgartirish", callback_data="edit_name_inline")
     await message.answer(
+        f"<b>👤 Profil</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"Ism: <b>{safe_name}</b>\n"
+        f"Rol: <b>{role_label}</b>",
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "edit_name_inline", RoleFilter(Role.ADMIN))
+async def edit_name_inline_cb(callback: types.CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.answer()
+    await callback.message.answer(
         "<b>Ismni o'zgartirish</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         "<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
