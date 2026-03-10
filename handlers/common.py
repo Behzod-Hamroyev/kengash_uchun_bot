@@ -151,7 +151,7 @@ async def help_handler(message: types.Message) -> None:
             "👤 <b>Profilim</b> — o'z profilingizni ko'rish va ismni o'zgartirish\n\n"
             "<b>Buyruqlar:</b>\n"
             "/start — Asosiy menyuga qaytish\n"
-            "/holat — Ovoz berish uchun qolgan vaqt\n"
+            "/holat — Faol kengash holati va qolgan vaqt\n"
             "/yordam — Ushbu yordam\n"
         )
     else:
