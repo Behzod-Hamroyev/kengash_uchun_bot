@@ -9,8 +9,8 @@ from aiogram.fsm.state import StatesGroup, State
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from constants import Role, CANCEL_HINT
-from database import get_db, save_vote, get_session_time_remaining, update_user_name, MAX_NAME_LENGTH
-from utils import cancel_timer, finalize_session, RoleFilter, get_cancel_keyboard, get_menu_keyboard, finish_edit_name
+from database import get_db, save_vote, get_session_time_remaining, MAX_NAME_LENGTH
+from utils import cancel_timer, finalize_session, RoleFilter, get_cancel_keyboard, finish_edit_name
 
 logger = logging.getLogger(__name__)
 

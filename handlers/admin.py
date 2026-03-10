@@ -14,7 +14,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from constants import Role, CANCEL_HINT
 from database import (
     get_db, remove_user, get_admin_dashboard_status,
-    create_invite, get_session_history, get_session_time_remaining,
+    create_invite, get_session_time_remaining,
     add_session_exclusions, add_session_members, get_all_past_sessions,
     get_session_archive_detail, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
 )
