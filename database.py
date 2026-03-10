@@ -80,6 +80,15 @@ async def init_db() -> None:
             PRIMARY KEY (session_id, user_id)
         )
     """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS session_members (
+            session_id INTEGER NOT NULL,
+            user_id    INTEGER NOT NULL,
+            full_name  TEXT    NOT NULL,
+            role       TEXT    NOT NULL,
+            PRIMARY KEY (session_id, user_id)
+        )
+    """)
     await _run_migrations(db)
     await db.commit()
 
@@ -100,6 +109,12 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
     if "duration_seconds" not in cols:
         await db.execute("ALTER TABLE sessions ADD COLUMN duration_seconds INTEGER")
         logger.info("Migration: added sessions.duration_seconds")
+    if "chairman_id" not in cols:
+        await db.execute("ALTER TABLE sessions ADD COLUMN chairman_id INTEGER")
+        logger.info("Migration: added sessions.chairman_id")
+    if "ended_at" not in cols:
+        await db.execute("ALTER TABLE sessions ADD COLUMN ended_at INTEGER")
+        logger.info("Migration: added sessions.ended_at")
 
 
 async def close_stale_sessions() -> None:
@@ -288,3 +303,101 @@ async def get_session_history(limit: int = 5) -> list[dict]:
             "no": counts.get("no", 0),
         })
     return result
+
+
+async def get_all_past_sessions() -> list[dict]:
+    """All completed sessions ordered by most recent first."""
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT id, candidate_name, started_at FROM sessions "
+        "WHERE is_active = 0 ORDER BY id DESC"
+    )
+    rows = await cursor.fetchall()
+    return [{"id": r[0], "candidate_name": r[1], "started_at": r[2]} for r in rows]
+
+
+async def get_session_archive_detail(s_id: int) -> dict | None:
+    """Full archive data for a completed session."""
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT candidate_name, started_at, ended_at, chairman_id "
+        "FROM sessions WHERE id = ? AND is_active = 0",
+        (s_id,),
+    )
+    row = await cursor.fetchone()
+    if not row:
+        return None
+    c_name, started_at, ended_at, chairman_id = row
+
+    # Get members from snapshot table (populated since this feature was added).
+    cursor = await db.execute(
+        "SELECT user_id, full_name, role FROM session_members WHERE session_id = ?",
+        (s_id,),
+    )
+    member_rows = await cursor.fetchall()
+
+    if member_rows:
+        # Snapshot exists — use it for accurate historical names.
+        member_map = {uid: (name, role) for uid, name, role in member_rows}
+        cursor = await db.execute(
+            "SELECT user_id, choice FROM votes WHERE session_id = ?", (s_id,)
+        )
+        vote_map = {uid: choice for uid, choice in await cursor.fetchall()}
+        members = [(name, role, vote_map.get(uid)) for uid, (name, role) in member_map.items()]
+        # Chairman name from snapshot
+        chair_entry = next((name for uid, (name, role) in member_map.items() if role == "chairman"), None)
+        if not chair_entry and chairman_id:
+            cursor = await db.execute("SELECT full_name FROM users WHERE user_id = ?", (chairman_id,))
+            r = await cursor.fetchone()
+            chair_entry = r[0] if r else "Noma'lum"
+        chairman_name = chair_entry or "Noma'lum"
+    else:
+        # Legacy session — fall back to current users table.
+        cursor = await db.execute(
+            """SELECT u.full_name, u.role, v.choice FROM users u
+               LEFT JOIN votes v ON u.user_id = v.user_id AND v.session_id = ?
+               WHERE u.role IN ('jury', 'chairman')""",
+            (s_id,),
+        )
+        members = await cursor.fetchall()
+        if chairman_id:
+            cursor = await db.execute("SELECT full_name FROM users WHERE user_id = ?", (chairman_id,))
+            r = await cursor.fetchone()
+            chairman_name = r[0] if r else "Noma'lum"
+        else:
+            chairman_name = next((name for name, role, _ in members if role == "chairman"), "Noma'lum")
+
+    yes_names     = [name for name, role, choice in members if choice == "yes"]
+    no_names      = [name for name, role, choice in members if choice == "no"]
+    not_voted_names = [name for name, role, choice in members if choice is None]
+
+    total = len(members)
+    yes   = len(yes_names)
+    no    = len(no_names)
+
+    return {
+        "candidate_name":   c_name,
+        "started_at":       started_at,
+        "ended_at":         ended_at,
+        "chairman_name":    chairman_name,
+        "total":            total,
+        "yes":              yes,
+        "no":               no,
+        "voted":            yes + no,
+        "yes_names":        yes_names,
+        "no_names":         no_names,
+        "not_voted_names":  not_voted_names,
+    }
+
+
+async def add_session_members(session_id: int, members: list[tuple[int, str, str]]) -> None:
+    """Snapshot participating members (user_id, full_name, role) at session start."""
+    if not members:
+        return
+    db = await get_db()
+    await db.executemany(
+        "INSERT OR IGNORE INTO session_members (session_id, user_id, full_name, role) "
+        "VALUES (?, ?, ?, ?)",
+        [(session_id, uid, name, role) for uid, name, role in members],
+    )
+    await db.commit()

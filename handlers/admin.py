@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import logging
 import secrets
 import time
@@ -14,13 +15,14 @@ from constants import Role, CANCEL_HINT
 from database import (
     get_db, remove_user, get_admin_dashboard_status,
     create_invite, get_session_history, get_session_time_remaining,
-    add_session_exclusions, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
+    add_session_exclusions, add_session_members, get_all_past_sessions,
+    get_session_archive_detail, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
 )
 from utils import (
     register_timer, cancel_timer,
     finalize_session, get_detailed_results,
     get_menu_keyboard, build_admin_keyboard, RoleFilter, get_cancel_keyboard,
-    finish_edit_name,
+    finish_edit_name, build_archive_report,
 )
 
 logger = logging.getLogger(__name__)
@@ -437,12 +439,12 @@ async def session_set_chair(callback: types.CallbackQuery, state: FSMContext) ->
     await _start_session(callback.bot, callback.message, c_name, minutes, excluded_ids)
 
 
-async def _create_session(c_name: str, minutes: int) -> int:
+async def _create_session(c_name: str, minutes: int, chairman_id: int | None = None) -> int:
     db = await get_db()
     cursor = await db.execute(
-        "INSERT INTO sessions (candidate_name, is_active, started_at, duration_seconds) "
-        "VALUES (?, 1, ?, ?)",
-        (c_name, int(time.time()), minutes * 60),
+        "INSERT INTO sessions (candidate_name, is_active, started_at, duration_seconds, chairman_id) "
+        "VALUES (?, 1, ?, ?, ?)",
+        (c_name, int(time.time()), minutes * 60, chairman_id),
     )
     await db.commit()
     return cursor.lastrowid
@@ -464,6 +466,23 @@ async def _get_voter_ids(excluded_ids: list[int] | None = None) -> list[int]:
     return [r[0] for r in await cursor.fetchall()]
 
 
+async def _get_voter_details(excluded_ids: list[int] | None = None) -> list[tuple[int, str, str]]:
+    """Returns [(user_id, full_name, role)] for all non-excluded jury+chairman members."""
+    db = await get_db()
+    if excluded_ids:
+        placeholders = ','.join('?' * len(excluded_ids))
+        cursor = await db.execute(
+            f"SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman') "
+            f"AND user_id NOT IN ({placeholders})",
+            excluded_ids,
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT user_id, full_name, role FROM users WHERE role IN ('jury', 'chairman')"
+        )
+    return await cursor.fetchall()
+
+
 async def _start_session(
     bot,
     message: types.Message,
@@ -471,11 +490,20 @@ async def _start_session(
     minutes: int,
     excluded_ids: list[int],
 ) -> None:
-    s_id = await _create_session(c_name, minutes)
+    db = await get_db()
+    cursor = await db.execute("SELECT user_id FROM users WHERE role = 'chairman'")
+    chair_row = await cursor.fetchone()
+    chairman_id = chair_row[0] if chair_row else None
+
+    s_id = await _create_session(c_name, minutes, chairman_id)
     if excluded_ids:
         await add_session_exclusions(s_id, excluded_ids)
 
-    voters = await _get_voter_ids(excluded_ids)
+    # Snapshot participating members for archive accuracy.
+    members = await _get_voter_details(excluded_ids)
+    await add_session_members(s_id, members)
+
+    voters = [uid for uid, _, _ in members]
     if not voters:
         await message.edit_text("Xatolik: Kengashda ishtirok etadigan hakamlar yo'q!")
         return
@@ -665,33 +693,47 @@ async def end_session_cancel(callback: types.CallbackQuery) -> None:
         logger.debug("Could not delete confirm message: %s", e)
 
 
-# ── 9. SESSION HISTORY ─────────────────────────────────────────────────────────
+# ── 9. SESSION HISTORY / ARCHIVE ──────────────────────────────────────────────
 
 @router.message(Command("tarix"), RoleFilter([Role.ADMIN, Role.DEV]))
 @router.message(F.text == "📜 Tarix", RoleFilter(Role.ADMIN))
 async def session_history(message: types.Message, state: FSMContext) -> None:
     await state.clear()
-    history = await get_session_history(limit=5)
-    if not history:
+    sessions = await get_all_past_sessions()
+    if not sessions:
         await message.answer("Hali yakunlangan kengashlar yo'q.")
         return
 
-    lines = []
-    for i, s in enumerate(history, 1):
-        safe_name = escape(s["candidate_name"])
-        total     = s["yes"] + s["no"]
-        yes_pct   = round(s["yes"] / total * 100) if total else 0
-        lines.append(
-            f"{i}. <b>{safe_name}</b>\n"
-            f"   ✅ {s['yes']} ({yes_pct}%)  ❌ {s['no']}"
+    builder = InlineKeyboardBuilder()
+    for s in sessions:
+        date_label = (
+            datetime.datetime.fromtimestamp(s["started_at"]).strftime("%d.%m.%Y")
+            if s["started_at"] else "—"
         )
+        label = f"{escape(s['candidate_name'])} ({date_label})"
+        builder.button(text=label, callback_data=f"arch_view:{s['id']}")
+    builder.adjust(1)
 
     await message.answer(
-        "<b>📜 So'nggi kengashlar tarixi</b>\n"
+        "<b>📜 Kengashlar arxivi</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        + "\n\n".join(lines),
+        "Batafsil ma'lumot uchun kengashni tanlang:",
         parse_mode="HTML",
+        reply_markup=builder.as_markup(),
     )
+
+
+@router.callback_query(F.data.startswith("arch_view:"), RoleFilter([Role.ADMIN, Role.DEV]))
+async def archive_view(callback: types.CallbackQuery) -> None:
+    s_id = int(callback.data.split(":")[1])
+    data = await get_session_archive_detail(s_id)
+    if not data:
+        await callback.answer("Kengash topilmadi.", show_alert=True)
+        return
+
+    report = build_archive_report(data)
+    await callback.answer()
+    await callback.message.answer(report, parse_mode="HTML")
 
 
 # ── 8. FSM STATE HANDLERS — registered last so menu buttons always take priority ─

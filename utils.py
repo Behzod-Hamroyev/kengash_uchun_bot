@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import logging
 from html import escape
 
@@ -164,16 +165,18 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
 
     db = await get_db()
     cursor = await db.execute(
-        "SELECT candidate_name FROM sessions WHERE id = ?", (s_id,)
+        "SELECT candidate_name, started_at FROM sessions WHERE id = ?", (s_id,)
     )
     row = await cursor.fetchone()
     if not row:
         return
-    c_name = row[0]
+    c_name, started_at = row
 
     # Only the first caller (timer vs last-vote race) proceeds.
+    ended_at = int(__import__("time").time())
     cursor = await db.execute(
-        "UPDATE sessions SET is_active = 0 WHERE id = ? AND is_active = 1", (s_id,)
+        "UPDATE sessions SET is_active = 0, ended_at = ? WHERE id = ? AND is_active = 1",
+        (ended_at, s_id),
     )
     await db.commit()
     if cursor.rowcount == 0:
@@ -184,7 +187,19 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
         s_id, c_name, yes, no, total, voted,
     )
 
-    admin_report, chair_report = _build_final_reports(c_name, rows, yes, no, total, voted)
+    # Get chairman name from member snapshot.
+    cursor = await db.execute(
+        "SELECT full_name FROM session_members WHERE session_id = ? AND role = 'chairman'",
+        (s_id,),
+    )
+    chair_row = await cursor.fetchone()
+    chairman_name = chair_row[0] if chair_row else "—"
+
+    date_str = datetime.datetime.fromtimestamp(started_at).strftime("%d.%m.%Y") if started_at else "—"
+
+    admin_report, chair_report = _build_final_reports(
+        c_name, rows, yes, no, total, voted, date_str, chairman_name
+    )
     admin_kb = await build_admin_keyboard()
 
     cursor = await db.execute(
@@ -215,37 +230,73 @@ def _build_final_reports(
     no: int,
     total: int,
     voted: int,
+    date_str: str = "—",
+    chairman_name: str = "—",
 ) -> tuple[str, str]:
-    safe_name  = escape(c_name)
+    safe_name   = escape(c_name)
     total_votes = yes + no
-    yes_pct = round(yes / total_votes * 100) if total_votes else 0
-    no_pct  = round(no  / total_votes * 100) if total_votes else 0
-    not_voted = total - voted
+    yes_pct     = round(yes / total_votes * 100) if total_votes else 0
+    no_pct      = round(no  / total_votes * 100) if total_votes else 0
+    not_voted   = total - voted
 
-    detail_lines = []
-    for i, (name, choice) in enumerate(rows, 1):
-        if choice == "yes":
-            status = "Roziman ✅"
-        elif choice == "no":
-            status = "Qarshi ❌"
-        else:
-            status = "Ovoz bermagan"
-        detail_lines.append(f"  {i}. {escape(name)} — {status}")
+    yes_names      = [escape(name) for name, choice in rows if choice == "yes"]
+    no_names       = [escape(name) for name, choice in rows if choice == "no"]
+    not_voted_names = [escape(name) for name, choice in rows if choice is None]
+
+    def _name_list(names: list[str]) -> str:
+        return "\n".join(f"  {i}. {n}" for i, n in enumerate(names, 1)) if names else "  —"
 
     header = (
-        f"<b>Kengash yakunlandi ✅</b>\n"
+        f"<b>📋 Kengash yakunlandi ✅</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Talabgor: <b>{safe_name}</b>\n\n"
+        f"Talabgor: <b>{safe_name}</b>\n"
+        f"Sana: {escape(date_str)}\n"
+        f"Rais: {escape(chairman_name)}\n"
+        f"Jami hakamlar: <b>{total}</b>\n\n"
         f"Ovoz berganlar: <b>{voted}</b> / {total}\n"
         f"Ovoz bermaganlar: <b>{not_voted}</b>\n\n"
         f"✅ Roziman: <b>{yes}</b> ({yes_pct}%)\n"
         f"❌ Qarshi:  <b>{no}</b> ({no_pct}%)\n"
         f"━━━━━━━━━━━━━━━━━━━━"
     )
+    detail = (
+        f"\n\n<b>✅ Roziman:</b>\n{_name_list(yes_names)}"
+        f"\n\n<b>❌ Qarshi:</b>\n{_name_list(no_names)}"
+        f"\n\n<b>⏳ Ovoz bermaganlar:</b>\n{_name_list(not_voted_names)}"
+    )
     # Admin gets full per-member breakdown; chairman sees aggregate only.
-    admin_report = header + "\n<b>Batafsil:</b>\n" + "\n".join(detail_lines)
-    chair_report = header
-    return admin_report, chair_report
+    return header + detail, header
+
+
+def build_archive_report(data: dict) -> str:
+    """Build the full admin-style report string from archive detail dict."""
+    date_str = (
+        datetime.datetime.fromtimestamp(data["started_at"]).strftime("%d.%m.%Y")
+        if data.get("started_at") else "—"
+    )
+    yes_pct = round(data["yes"] / (data["yes"] + data["no"]) * 100) if (data["yes"] + data["no"]) else 0
+    no_pct  = round(data["no"]  / (data["yes"] + data["no"]) * 100) if (data["yes"] + data["no"]) else 0
+    not_voted = data["total"] - data["voted"]
+
+    def _name_list(names: list[str]) -> str:
+        return "\n".join(f"  {i}. {escape(n)}" for i, n in enumerate(names, 1)) if names else "  —"
+
+    return (
+        f"<b>📋 Kengash yakunlandi ✅</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"Talabgor: <b>{escape(data['candidate_name'])}</b>\n"
+        f"Sana: {escape(date_str)}\n"
+        f"Rais: {escape(data['chairman_name'])}\n"
+        f"Jami hakamlar: <b>{data['total']}</b>\n\n"
+        f"Ovoz berganlar: <b>{data['voted']}</b> / {data['total']}\n"
+        f"Ovoz bermaganlar: <b>{not_voted}</b>\n\n"
+        f"✅ Roziman: <b>{data['yes']}</b> ({yes_pct}%)\n"
+        f"❌ Qarshi:  <b>{data['no']}</b> ({no_pct}%)\n"
+        f"━━━━━━━━━━━━━━━━━━━━"
+        f"\n\n<b>✅ Roziman:</b>\n{_name_list(data['yes_names'])}"
+        f"\n\n<b>❌ Qarshi:</b>\n{_name_list(data['no_names'])}"
+        f"\n\n<b>⏳ Ovoz bermaganlar:</b>\n{_name_list(data['not_voted_names'])}"
+    )
 
 
 async def _send_report(
