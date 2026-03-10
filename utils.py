@@ -100,28 +100,10 @@ def get_cancel_keyboard() -> ReplyKeyboardMarkup:
     return builder.as_markup(resize_keyboard=True)
 
 
-async def handle_edit_name_done(message: types.Message, state: FSMContext) -> bool:
-    """Shared handler logic for the edit-name FSM final step (used by admin and jury).
-
-    Validates the input, updates the name in the DB, clears FSM state, and sends
-    a success reply with the appropriate role keyboard.
-    Returns True on success, False when input is invalid (and a re-prompt is sent).
-    """
-    if not message.text:
-        await message.answer(
-            "Iltimos, to'liq ismingizni matn shaklida kiriting:",
-            reply_markup=get_cancel_keyboard(),
-        )
-        return False
-
-    full_name = message.text.strip()
-    if not (2 <= len(full_name) <= MAX_NAME_LENGTH):
-        await message.answer(
-            f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:",
-            reply_markup=get_cancel_keyboard(),
-        )
-        return False
-
+async def finish_edit_name(message: types.Message, state: FSMContext) -> None:
+    """Called after the 3rd FSM step (patronymic) to save the name and restore the menu."""
+    data      = await state.get_data()
+    full_name = f"{data['surname']} {data['first_name']} {data['patronymic']}"
     await update_user_name(message.from_user.id, full_name)
     await state.clear()
 
@@ -137,7 +119,6 @@ async def handle_edit_name_done(message: types.Message, state: FSMContext) -> bo
         parse_mode="HTML",
         reply_markup=kb,
     )
-    return True
 
 
 # ── Results helpers ────────────────────────────────────────────────────────────

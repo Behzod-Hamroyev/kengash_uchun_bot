@@ -19,7 +19,7 @@ from utils import (
     register_timer, cancel_timer,
     finalize_session, get_detailed_results,
     get_menu_keyboard, build_admin_keyboard, RoleFilter, get_cancel_keyboard,
-    handle_edit_name_done,
+    finish_edit_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,9 @@ class SessionStates(StatesGroup):
 
 
 class EditNameState(StatesGroup):
-    waiting_for_full_name = State()
+    waiting_for_surname    = State()
+    waiting_for_name       = State()
+    waiting_for_patronymic = State()
 
 
 async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "HTML") -> None:
@@ -40,7 +42,7 @@ async def send_admin_menu(message: types.Message, text: str, parse_mode: str = "
     await message.answer(text, reply_markup=kb, parse_mode=parse_mode)
 
 
-# ── 1. EDIT NAME (entry) ───────────────────────────────────────────────────────
+# ── 1. EDIT NAME ──────────────────────────────────────────────────────────────
 
 @router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.ADMIN))
 async def edit_name_start(message: types.Message, state: FSMContext) -> None:
@@ -48,11 +50,11 @@ async def edit_name_start(message: types.Message, state: FSMContext) -> None:
     await message.answer(
         "<b>Ismni o'zgartirish</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "<b>Yangi to'liq ismingizni kiriting:</b>",
+        "<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
         parse_mode="HTML",
         reply_markup=get_cancel_keyboard(),
     )
-    await state.set_state(EditNameState.waiting_for_full_name)
+    await state.set_state(EditNameState.waiting_for_surname)
 
 
 # ── 2. JURY INVITE ─────────────────────────────────────────────────────────────
@@ -434,9 +436,45 @@ async def session_history(message: types.Message, state: FSMContext) -> None:
 
 # ── 8. FSM STATE HANDLERS — registered last so menu buttons always take priority ─
 
-@router.message(EditNameState.waiting_for_full_name)
+@router.message(EditNameState.waiting_for_surname)
+async def edit_name_surname(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, familiyangizni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    surname = message.text.strip()
+    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
+        await message.answer(f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(surname=surname)
+    await message.answer("<b>Ismingizni kiriting:</b>" + CANCEL_HINT, parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(EditNameState.waiting_for_name)
+
+
+@router.message(EditNameState.waiting_for_name)
+async def edit_name_first(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, ismingizni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    first_name = message.text.strip()
+    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
+        await message.answer(f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(first_name=first_name)
+    await message.answer("<b>Otangizning ismini kiriting:</b>" + CANCEL_HINT, parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(EditNameState.waiting_for_patronymic)
+
+
+@router.message(EditNameState.waiting_for_patronymic)
 async def edit_name_done(message: types.Message, state: FSMContext) -> None:
-    await handle_edit_name_done(message, state)
+    if not message.text:
+        await message.answer("Iltimos, otangizning ismini matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    patronymic = message.text.strip()
+    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
+        await message.answer(f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(patronymic=patronymic)
+    await finish_edit_name(message, state)
 
 
 @router.message(SessionStates.waiting_for_candidate)

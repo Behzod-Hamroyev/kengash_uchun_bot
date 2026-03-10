@@ -7,9 +7,9 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
-from constants import Role
-from database import get_db, save_vote, get_session_time_remaining
-from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter, get_cancel_keyboard, handle_edit_name_done
+from constants import Role, CANCEL_HINT
+from database import get_db, save_vote, get_session_time_remaining, update_user_name, MAX_NAME_LENGTH
+from utils import cancel_timer, finalize_session, get_detailed_results, RoleFilter, get_cancel_keyboard, get_menu_keyboard, finish_edit_name
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,9 @@ router = Router()
 
 
 class EditNameState(StatesGroup):
-    waiting_for_full_name = State()
+    waiting_for_surname    = State()
+    waiting_for_name       = State()
+    waiting_for_patronymic = State()
 
 
 # ── 1. VOTING HANDLER ─────────────────────────────────────────────────────────
@@ -96,7 +98,7 @@ async def handle_jury_vote(callback: types.CallbackQuery) -> None:
         await finalize_session(callback.bot, s_id)
 
 
-# ── 2. EDIT NAME (entry) ──────────────────────────────────────────────────────
+# ── 2. EDIT NAME ──────────────────────────────────────────────────────────────
 
 @router.message(F.text == "✏️ Ismni o'zgartirish", RoleFilter(Role.JURY_LIKE))
 async def edit_name_start(message: types.Message, state: FSMContext) -> None:
@@ -104,11 +106,11 @@ async def edit_name_start(message: types.Message, state: FSMContext) -> None:
     await message.answer(
         "<b>Ismni o'zgartirish</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "<b>Yangi to'liq ismingizni kiriting:</b>",
+        "<b>Familiyangizni kiriting:</b>" + CANCEL_HINT,
         parse_mode="HTML",
         reply_markup=get_cancel_keyboard(),
     )
-    await state.set_state(EditNameState.waiting_for_full_name)
+    await state.set_state(EditNameState.waiting_for_surname)
 
 
 # ── 3. VIEW RESULTS ───────────────────────────────────────────────────────────
@@ -203,7 +205,44 @@ async def show_profile(message: types.Message, state: FSMContext) -> None:
 
 # ── 6. FSM STATE HANDLERS — registered last so menu buttons always take priority ─
 
-@router.message(EditNameState.waiting_for_full_name)
+@router.message(EditNameState.waiting_for_surname)
+async def edit_name_surname(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, familiyangizni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    surname = message.text.strip()
+    if not (2 <= len(surname) <= MAX_NAME_LENGTH):
+        await message.answer(f"Familiya 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(surname=surname)
+    await message.answer("<b>Ismingizni kiriting:</b>" + CANCEL_HINT, parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(EditNameState.waiting_for_name)
+
+
+@router.message(EditNameState.waiting_for_name)
+async def edit_name_first(message: types.Message, state: FSMContext) -> None:
+    if not message.text:
+        await message.answer("Iltimos, ismingizni matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    first_name = message.text.strip()
+    if not (2 <= len(first_name) <= MAX_NAME_LENGTH):
+        await message.answer(f"Ism 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(first_name=first_name)
+    await message.answer("<b>Otangizning ismini kiriting:</b>" + CANCEL_HINT, parse_mode="HTML", reply_markup=get_cancel_keyboard())
+    await state.set_state(EditNameState.waiting_for_patronymic)
+
+
+@router.message(EditNameState.waiting_for_patronymic)
 async def edit_name_done(message: types.Message, state: FSMContext) -> None:
-    await handle_edit_name_done(message, state)
+    if not message.text:
+        await message.answer("Iltimos, otangizning ismini matn shaklida kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    patronymic = message.text.strip()
+    if not (2 <= len(patronymic) <= MAX_NAME_LENGTH):
+        await message.answer(f"Otasining ismi 2–{MAX_NAME_LENGTH} belgi bo'lishi kerak. Qayta kiriting:", reply_markup=get_cancel_keyboard())
+        return
+    await state.update_data(patronymic=patronymic)
+    await finish_edit_name(message, state)
+
 
