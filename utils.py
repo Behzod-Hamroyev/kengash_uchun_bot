@@ -220,7 +220,7 @@ def _build_final_reports(
         elif choice == "no":
             status = "Qarshi ❌"
         else:
-            status = "Ovoz bermadi ⏳"
+            status = "Ovoz bermagan"
         detail_lines.append(f"  {i}. {escape(name)} — {status}")
 
     header = (
@@ -273,7 +273,7 @@ async def _send_jury_notification(bot: Bot, uid: int, c_name: str, choice: str |
     elif choice == "no":
         vote_line = "Sizning ovozingiz qabul qilindi: <b>Rozi emasman ❌</b>"
     else:
-        vote_line = "Siz ovoz bermagansiz. ⏳"
+        vote_line = "Siz ushbu kengashda ovoz bermagansiz."
     try:
         await bot.send_message(
             uid,
