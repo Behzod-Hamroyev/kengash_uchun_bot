@@ -39,6 +39,9 @@ class SQLiteStorage(BaseStorage):
     async def set_state(self, key: StorageKey, state: str | None = None) -> None:
         db = await self._get_db()
         k = self._key(key)
+        # aiogram may pass a State object; convert to its string form for storage.
+        if hasattr(state, "state"):
+            state = state.state
         await db.execute(
             "INSERT INTO fsm (key, state) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET state = excluded.state",
