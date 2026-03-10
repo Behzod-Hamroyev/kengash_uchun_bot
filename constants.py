@@ -10,7 +10,7 @@ class Role:
     LABELS: dict[str, str] = {
         DEV:      "Dasturchi",
         ADMIN:    "Kotib (Admin)",
-        CHAIRMAN: "Rais",
+        CHAIRMAN: "Hakamlar hay'ati raisi",
         JURY:     "Hakamlar hay'ati a'zosi",
     }
 

@@ -188,6 +188,16 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
     for uid, role in staff:
         await _send_report(bot, uid, role, admin_report, chair_report, admin_kb)
 
+    # Notify each jury member with their personal vote outcome.
+    cursor = await db.execute(
+        """SELECT u.user_id, v.choice FROM users u
+           LEFT JOIN votes v ON u.user_id = v.user_id AND v.session_id = ?
+           WHERE u.role = 'jury'""",
+        (s_id,),
+    )
+    for uid, choice in await cursor.fetchall():
+        await _send_jury_notification(bot, uid, c_name, choice)
+
 
 def _build_final_reports(
     c_name: str,
@@ -253,4 +263,26 @@ async def _send_report(
                 )
             except Exception as e2:
                 logger.debug("Could not restore keyboard for admin %s: %s", uid, e2)
+
+
+async def _send_jury_notification(bot: Bot, uid: int, c_name: str, choice: str | None) -> None:
+    """Send a personal session-end notification to a regular jury member."""
+    safe_name = escape(c_name)
+    if choice == "yes":
+        vote_line = "Sizning ovozingiz qabul qilindi: <b>Roziman ✅</b>"
+    elif choice == "no":
+        vote_line = "Sizning ovozingiz qabul qilindi: <b>Rozi emasman ❌</b>"
+    else:
+        vote_line = "Siz ovoz bermagansiz. ⏳"
+    try:
+        await bot.send_message(
+            uid,
+            f"<b>Kengash yakunlandi ✅</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"Talabgor: <b>{safe_name}</b>\n\n"
+            f"{vote_line}",
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.warning("Failed to send kengash notification to jury %s: %s", uid, e)
 
