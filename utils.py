@@ -206,12 +206,12 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
 
     db = await get_db()
     cursor = await db.execute(
-        "SELECT candidate_name, started_at FROM sessions WHERE id = ?", (s_id,)
+        "SELECT candidate_name, started_at, chairman_id FROM sessions WHERE id = ?", (s_id,)
     )
     row = await cursor.fetchone()
     if not row:
         return
-    c_name, started_at = row
+    c_name, started_at, chairman_id = row
 
     # Only the first caller (timer vs last-vote race) proceeds.
     ended_at = int(time.time())
@@ -228,13 +228,16 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
         s_id, c_name, yes, no, total, voted,
     )
 
-    # Get chairman name from member snapshot.
-    cursor = await db.execute(
-        "SELECT full_name FROM session_members WHERE session_id = ? AND role = 'chairman'",
-        (s_id,),
-    )
-    chair_row = await cursor.fetchone()
-    chairman_name = chair_row[0] if chair_row else "—"
+    # Use sessions.chairman_id to deterministically look up the chairman's name
+    # from the session snapshot (avoids ambiguity when multiple chairman rows exist).
+    chairman_name = "—"
+    if chairman_id:
+        cursor = await db.execute(
+            "SELECT full_name FROM session_members WHERE session_id = ? AND user_id = ?",
+            (s_id, chairman_id),
+        )
+        chair_row = await cursor.fetchone()
+        chairman_name = chair_row[0] if chair_row else "—"
 
     date_str = datetime.datetime.fromtimestamp(started_at).strftime("%d.%m.%Y") if started_at else "—"
 
@@ -249,14 +252,9 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
     for (uid,) in admins:
         await _send_report(bot, uid, Role.ADMIN, admin_report, chair_report, admin_kb)
 
-    # Notify only the session-specific chairman (from session_members snapshot).
-    cursor = await db.execute(
-        "SELECT user_id FROM session_members WHERE session_id = ? AND role = 'chairman'",
-        (s_id,),
-    )
-    chair_uid_row = await cursor.fetchone()
-    if chair_uid_row:
-        await _send_report(bot, chair_uid_row[0], Role.CHAIRMAN, admin_report, chair_report, admin_kb)
+    # Notify only the session-specific chairman using sessions.chairman_id directly.
+    if chairman_id:
+        await _send_report(bot, chairman_id, Role.CHAIRMAN, admin_report, chair_report, admin_kb)
 
     # Notify each jury member (from session_members snapshot) with their personal vote outcome.
     # Three s_id bindings: one for the LEFT JOIN on votes, one for sm.session_id, one for the exclusion subquery.
