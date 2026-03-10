@@ -110,7 +110,8 @@ async def cancel_via_button(message: types.Message, state: FSMContext) -> None:
 
 # ── /help ──────────────────────────────────────────────────────────────────────
 
-@router.message(Command("help"), Command("yordam"))
+@router.message(Command("help"))
+@router.message(Command("yordam"))
 @router.message(F.text == "📋 Yordam")
 async def help_handler(message: types.Message) -> None:
     uid  = message.from_user.id
@@ -265,7 +266,7 @@ async def unknown_message(message: types.Message) -> None:
     """Catch-all: fires only when no other handler matched."""
     await message.answer(
         "❓ <b>Noma'lum buyruq</b>\n\n"
-        "Iltimos, quyidagi tugmalardan foydalaning yoki /help ni yuboring.",
+        "Iltimos, quyidagi tugmalardan foydalaning yoki /yordam ni yuboring.",
         parse_mode="HTML",
     )
 
