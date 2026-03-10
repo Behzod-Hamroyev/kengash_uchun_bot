@@ -135,8 +135,11 @@ async def get_detailed_results(s_id: int) -> tuple:
         SELECT u.full_name, v.choice FROM users u
         LEFT JOIN votes v ON u.user_id = v.user_id AND v.session_id = ?
         WHERE u.role IN ('jury', 'chairman')
+        AND u.user_id NOT IN (
+            SELECT user_id FROM session_exclusions WHERE session_id = ?
+        )
         """,
-        (s_id,),
+        (s_id, s_id),
     )
     rows = await cursor.fetchall()
 
@@ -195,8 +198,11 @@ async def finalize_session(bot: Bot, s_id: int) -> None:
     cursor = await db.execute(
         """SELECT u.user_id, v.choice FROM users u
            LEFT JOIN votes v ON u.user_id = v.user_id AND v.session_id = ?
-           WHERE u.role = 'jury'""",
-        (s_id,),
+           WHERE u.role = 'jury'
+           AND u.user_id NOT IN (
+               SELECT user_id FROM session_exclusions WHERE session_id = ?
+           )""",
+        (s_id, s_id),
     )
     for uid, choice in await cursor.fetchall():
         await _send_jury_notification(bot, uid, c_name, choice)
