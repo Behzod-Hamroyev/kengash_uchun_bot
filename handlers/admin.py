@@ -13,7 +13,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from constants import Role, CANCEL_HINT
 from database import (
     get_db, remove_user, get_admin_dashboard_status,
-    create_invite, get_session_history, MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
+    create_invite, get_session_history, get_session_time_remaining,
+    MAX_NAME_LENGTH, INVITE_EXPIRY_HOURS,
 )
 from utils import (
     register_timer, cancel_timer,
@@ -435,9 +436,86 @@ async def show_results_admin(message: types.Message, state: FSMContext) -> None:
     )
 
 
-# ── 7. SESSION HISTORY ─────────────────────────────────────────────────────────
+# ── 7. STATUS / TIME REMAINING (admin) ────────────────────────────────────────
+
+@router.message(Command("holat"), RoleFilter(Role.ADMIN))
+@router.message(F.text == "📍 Holat", RoleFilter(Role.ADMIN))
+async def check_time_admin(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
+    db = await get_db()
+    cursor = await db.execute("SELECT id FROM sessions WHERE is_active = 1")
+    row    = await cursor.fetchone()
+    if not row:
+        await send_admin_menu(message, "Hozirda faol kengash yo'q.")
+        return
+
+    remaining = await get_session_time_remaining(row[0])
+    if remaining is None:
+        await send_admin_menu(message, "Vaqt ma'lumoti mavjud emas.")
+        return
+
+    minutes, secs = divmod(remaining, 60)
+    await message.answer(
+        f"⏳ <b>Kengash uchun qolgan vaqt:</b> {minutes} daqiqa {secs} soniya",
+        parse_mode="HTML",
+    )
+
+
+# ── 8. END SESSION EARLY ───────────────────────────────────────────────────────
+
+@router.message(F.text == "🛑 Kengashni yakunlash", RoleFilter(Role.ADMIN))
+async def end_session_prompt(message: types.Message, state: FSMContext) -> None:
+    await state.clear()
+    db = await get_db()
+    cursor = await db.execute(
+        "SELECT id, candidate_name FROM sessions WHERE is_active = 1"
+    )
+    row = await cursor.fetchone()
+    if not row:
+        await send_admin_menu(message, "Faol kengash topilmadi.")
+        return
+
+    s_id, c_name = row
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✅ Ha, yakunlash", callback_data=f"endsession_ok_{s_id}")
+    builder.button(text="❌ Bekor qilish",  callback_data="endsession_cancel")
+    builder.adjust(2)
+
+    await message.answer(
+        f"<b>Kengashni yakunlash</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"Talabgor: <b>{escape(c_name)}</b>\n\n"
+        f"Kengashni muddatidan oldin yakunlamoqchimisiz?",
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.regexp(r"^endsession_ok_\d+$"), RoleFilter(Role.ADMIN))
+async def end_session_execute(callback: types.CallbackQuery) -> None:
+    s_id = int(callback.data.split("_")[2])
+    cancel_timer(s_id)
+    await callback.answer("Kengash yakunlanmoqda...")
+    try:
+        await callback.message.delete()
+    except Exception as e:
+        logger.debug("Could not delete confirm message: %s", e)
+    await finalize_session(callback.bot, s_id)
+
+
+@router.callback_query(F.data == "endsession_cancel", RoleFilter(Role.ADMIN))
+async def end_session_cancel(callback: types.CallbackQuery) -> None:
+    await callback.answer("Bekor qilindi.")
+    try:
+        await callback.message.delete()
+    except Exception as e:
+        logger.debug("Could not delete confirm message: %s", e)
+
+
+# ── 9. SESSION HISTORY ─────────────────────────────────────────────────────────
 
 @router.message(Command("tarix"), RoleFilter([Role.ADMIN, Role.DEV]))
+@router.message(F.text == "📜 Tarix", RoleFilter(Role.ADMIN))
 async def session_history(message: types.Message, state: FSMContext) -> None:
     await state.clear()
     history = await get_session_history(limit=5)
@@ -524,7 +602,7 @@ async def get_cand(message: types.Message, state: FSMContext) -> None:
     await state.update_data(cand=cand_name)
 
     builder = InlineKeyboardBuilder()
-    for m in range(1, 6):
+    for m in [5, 10, 15, 20, 30]:
         builder.button(text=f"{m} daqiqa", callback_data=f"settime_{m}")
     builder.adjust(5)
 

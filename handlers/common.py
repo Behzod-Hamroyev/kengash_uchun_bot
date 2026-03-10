@@ -137,10 +137,14 @@ async def help_handler(message: types.Message) -> None:
             "👑 <b>Rais tayinlash</b> — hakamlar orasidan rais belgilash\n"
             "📋 <b>Hakamlar ro'yxati</b> — ro'yxatni ko'rish va o'chirish\n"
             "🗳 <b>Yangi kengash</b> — ovoz berish kengashini boshlash\n"
-            "📊 <b>Natijalar</b> — faol kengash natijalarini ko'rish\n\n"
+            "📊 <b>Natijalar</b> — faol kengash natijalarini ko'rish\n"
+            "📍 <b>Holat</b> — kengash uchun qolgan vaqt\n"
+            "🛑 <b>Kengashni yakunlash</b> — kengashni muddatidan oldin yakunlash\n"
+            "📜 <b>Tarix</b> — so'nggi kengashlar tarixi\n\n"
             "<b>Buyruqlar:</b>\n"
             "/start — Asosiy menyuga qaytish\n"
             "/tarix — So'nggi kengashlar tarixi\n"
+            "/holat — Kengash uchun qolgan vaqt\n"
             "/help — Ushbu yordam\n"
         )
     elif role in Role.JURY_LIKE:

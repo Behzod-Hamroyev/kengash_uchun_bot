@@ -64,6 +64,8 @@ def get_menu_keyboard(
     elif role == Role.ADMIN:
         if active_session:
             builder.button(text="📊 Natijalar")
+            builder.button(text="📍 Holat")
+            builder.button(text="🛑 Kengashni yakunlash")
         else:
             builder.button(text="📨 Hakam taklif havolasi")
             builder.button(text="👤 Profilim")
@@ -72,6 +74,7 @@ def get_menu_keyboard(
                 builder.button(text="📋 Hakamlar ro'yxati")
             if has_chairman:
                 builder.button(text="🗳 Yangi kengash")
+            builder.button(text="📜 Tarix")
 
     elif role in Role.JURY_LIKE:
         builder.button(text="📍 Holat")
