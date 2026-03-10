@@ -130,7 +130,7 @@ async def help_handler(message: types.Message) -> None:
         )
     elif role == Role.ADMIN:
         text = (
-            "<b>📋 Kotib (Admin) buyruqlari</b>\n"
+            "<b>📋 Kotib buyruqlari</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "📨 <b>Hakam taklif havolasi</b> — yangi hakam uchun bir martalik havola\n"
             "👤 <b>Profilim</b> — o'z profilingizni ko'rish va ismni o'zgartirish\n"
